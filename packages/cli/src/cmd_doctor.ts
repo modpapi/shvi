@@ -18,7 +18,7 @@ import {
   toWslPath,
 } from "./toolchain";
 import { CliError, c, log } from "./ui";
-import { SDK_VERSION, VERSION } from "./version";
+import { SDK_VERSION, VERSION, installMethod } from "./version";
 
 type Row = [ok: boolean | null, what: string, detail: string, fix?: string];
 
@@ -37,7 +37,8 @@ async function ps5Probe(): Promise<{ ok: boolean; detail: string }> {
 export async function cmdDoctor(a: Args): Promise<void> {
   if (a.flag("install-ps5-sdk")) return installPs5Sdk();
   const rows: Row[] = [];
-  rows.push([true, "shvi", `${VERSION} on bun ${Bun.version} (${process.platform})`]);
+  const inst = installMethod();
+  rows.push([true, "shvi", `${VERSION} on bun ${Bun.version} (${process.platform}), via ${inst.method}; update: ${inst.update}`]);
 
   const cmake = await findCmake();
   const cv = cmake ? (await run(cmake, ["--version"], { quiet: true, allowFail: true })).out.split(/\r?\n/)[0] : "";
