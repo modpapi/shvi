@@ -1,6 +1,6 @@
 {
   "name": "@shvi/cli",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "ScriptHook VI command line: install the mod loader, create, build, test, package and deploy mods for PC and PS5, manage plugins",
   "type": "module",
   "license": "GPL-3.0-only",
@@ -9,7 +9,9 @@
     "url": "git+https://github.com/modpapi/shvi.git",
     "directory": "packages/cli"
   },
-  "files": ["src"],
+  "files": [
+    "src"
+  ],
   "publishConfig": {
     "access": "public",
     "provenance": true
