@@ -1,9 +1,11 @@
 {
   "name": "shvi",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "ScriptHook VI tooling: the shvi command line (@shvi/cli) and the shvi.lol website (@shvi/web)",
-  "workspaces": ["packages/*"],
+  "workspaces": [
+    "packages/*"
+  ],
   "scripts": {
     "cli": "bun packages/cli/src/cli.ts",
     "test": "bun test --cwd packages/cli test/unit.test.ts test/cli.test.ts",
