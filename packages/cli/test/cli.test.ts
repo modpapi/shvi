@@ -10,6 +10,7 @@ import { type Manifest, validateManifest } from "../src/project";
 import { render } from "../src/templates";
 import { PLUGIN_MANIFEST, fetchSource, installFiles, readInstalled, readPluginManifest, removeFiles, validatePlugin } from "../src/cmd_plugin";
 import { ScriptedKeys, checklist, clip, input, menu, parseKeys } from "../src/tui";
+import { PS5_VERSION } from "../src/version";
 import { makeZip, readZip } from "../src/zip";
 
 const CLI = resolve(import.meta.dir, "..", "src", "cli.ts");
@@ -685,16 +686,17 @@ describe("PS5 from modpapi/scripthook-vi-ps5", () => {
   }, 30000);
 
   test("shvi sdk install --ps5, and install --layer ps5 downloads from the PS5 releases", async () => {
-    const tgz = tarGz(ADDON("0.1.0"));
+    const P = PS5_VERSION; // the PS5 release the CLI installs by default ("shvi.ps5" in package.json)
+    const tgz = tarGz(ADDON(P));
     const zip = makeZip([
       { name: "ScriptHookVI.elf", data: enc("\x7fELF runtime") },
       { name: "mods/trainer.elf", data: enc("\x7fELF trainer") },
       { name: "INSTALL.txt", data: enc("x") },
     ]);
     const srv = releaseServer({
-      "/rel/v0.1.0/shvi-sdk-ps5-0.1.0.tar.gz": tgz,
-      "/rel/v0.1.0/scripthook-vi-0.1.0-ps5.zip": zip,
-      "/rel/v0.1.0/SHA256SUMS.txt": `${sha256(tgz)}  shvi-sdk-ps5-0.1.0.tar.gz\n${sha256(zip)}  scripthook-vi-0.1.0-ps5.zip\n`,
+      [`/rel/v${P}/shvi-sdk-ps5-${P}.tar.gz`]: tgz,
+      [`/rel/v${P}/scripthook-vi-${P}-ps5.zip`]: zip,
+      [`/rel/v${P}/SHA256SUMS.txt`]: `${sha256(tgz)}  shvi-sdk-ps5-${P}.tar.gz\n${sha256(zip)}  scripthook-vi-${P}-ps5.zip\n`,
     });
     const home = join(tmp, "home");
     const sdk = fakeSdk(join(home, "sdk", "0.1.0"));
@@ -713,21 +715,21 @@ describe("PS5 from modpapi/scripthook-vi-ps5", () => {
     try {
       let r = await run("sdk", "install", "0.1.0", "--ps5");
       expect(r.code).toBe(0);
-      expect(r.out).toContain("PS5 SDK add-on 0.1.0 installed");
+      expect(r.out).toContain(`PS5 SDK add-on ${P} installed`);
       expect(existsSync(join(sdk, "sdk", "cmake", "ShviModPs5.cmake"))).toBe(true);
       r = await run("sdk", "install", "0.1.0", "--ps5");
       expect(r.out).toContain("already installed");
 
       r = await run("install", "--layer", "ps5", "--host", "127.0.0.1", "--mod", "trainer", "--dry-run", "--yes");
       expect(r.code).toBe(0);
-      expect(r.out).toContain(`${srv.base}/v0.1.0/scripthook-vi-0.1.0-ps5.zip`);
+      expect(r.out).toContain(`${srv.base}/v${P}/scripthook-vi-${P}-ps5.zip`);
       expect(r.out).toContain("SHA-256 checked");
       r = await run("install", "--layer", "ps5", "--host", "127.0.0.1", "--version", "0.3.0", "--dry-run", "--yes");
       expect(r.code).not.toBe(0);
       expect(r.out).toContain("--ps5-version");
-      r = await run("install", "--layer", "ps5", "--host", "127.0.0.1", "--ps5-version", "v0.2.0", "--dry-run", "--yes");
+      r = await run("install", "--layer", "ps5", "--host", "127.0.0.1", "--ps5-version", "v9.9.9", "--dry-run", "--yes");
       expect(r.code).not.toBe(0);
-      expect(r.out).toContain(`${srv.base}/v0.2.0/scripthook-vi-0.2.0-ps5.zip`);
+      expect(r.out).toContain(`${srv.base}/v9.9.9/scripthook-vi-9.9.9-ps5.zip`);
     } finally {
       srv.stop();
     }
