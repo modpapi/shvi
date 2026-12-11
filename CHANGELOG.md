@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.4.0](https://github.com/modpapi/shvi/compare/v0.3.1...v0.4.0) (2026-12-11)
+
+
+### Features
+
+* **cli:** install engine 0.4.0 and PS5 0.2.0 by default ([#12](https://github.com/modpapi/shvi/issues/12)) ([e3e5f42](https://github.com/modpapi/shvi/commit/e3e5f42d8656d3ebf5ed2f8e807a8d838fe95694))
+
+
+### Fixes
+
+* **release:** publish the npm launcher as @shvi/cli ([#9](https://github.com/modpapi/shvi/issues/9)) ([4cdd53a](https://github.com/modpapi/shvi/commit/4cdd53adb12c793743bdf55bf2242f2f10af48f6))
+
 ## [0.3.1](https://github.com/modpapi/shvi/compare/v0.3.0...v0.3.1) (2026-12-11)
 
 
