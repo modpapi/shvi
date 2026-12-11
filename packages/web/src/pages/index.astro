@@ -1,0 +1,81 @@
+---
+import Base from "../layouts/Base.astro";
+import InstallBox from "../components/InstallBox.astro";
+import cli from "../../../cli/package.json";
+
+const repo = "https://github.com/modpapi/shvi";
+
+// What to run after installing, in order.
+const steps = [
+  { cmd: "shvi doctor", text: "Checks CMake, your compiler, the PS5 payload SDK and the ScriptHook VI SDK, and says what to install." },
+  { cmd: "shvi install", text: "Puts the mod loader where you play: larp, a mods folder, patched VIctory, the PC build or a PS5." },
+  { cmd: "shvi new", text: "Starts a mod in C++, C, Lua, JavaScript or C#, from a blank, menu, trainer or spawner template." },
+  { cmd: "shvi build", text: "Builds the .asi for PC and the payload for PS5, then shvi deploy sends it to the game." },
+];
+---
+
+<Base
+  title="shvi: the ScriptHook VI command line"
+  description="Install the ScriptHook VI mod loader for GTA VI, then create, build and deploy mods for PC and PS5 from one command line."
+>
+  <!-- Keeps the text readable over the bright part of the sky. -->
+  <div aria-hidden="true" class="pointer-events-none fixed inset-0 -z-10 bg-gradient-to-r from-night/75 via-night/30 to-transparent max-md:bg-gradient-to-b max-md:from-night/80 max-md:via-night/50"></div>
+
+  <header class="mx-auto flex max-w-7xl items-center justify-between px-6 pt-6 sm:px-10">
+    <a href="/" class="neon text-4xl leading-none" aria-label="shvi home">shvi</a>
+    <nav class="flex gap-6 text-xl font-extrabold tracking-wide">
+      <a class="text-lemon/80 underline-offset-4 hover:text-lemon hover:underline" href={`${repo}/blob/main/docs/CLI.md`}>Docs</a>
+      <a class="text-lemon/80 underline-offset-4 hover:text-lemon hover:underline" href={repo}>GitHub</a>
+    </nav>
+  </header>
+
+  <main>
+    <section class="mx-auto flex min-h-[calc(100svh-5rem)] max-w-7xl flex-col justify-center px-6 py-16 sm:px-10">
+      <h1 class="max-w-3xl">
+        <span class="neon block -rotate-3 text-[clamp(5rem,16vw,11rem)] leading-[0.8]">shvi</span>
+        <span class="sunset-text mt-6 block text-[clamp(2.6rem,6.5vw,5.25rem)] leading-[0.92] font-black uppercase tracking-tight text-balance">
+          Mods for GTA&nbsp;VI, from one command line
+        </span>
+      </h1>
+      <p class="mt-6 max-w-xl text-2xl leading-snug text-lemon/85">
+        shvi installs the ScriptHook VI mod loader on PC or PS5, starts your mod project and builds it for both.
+      </p>
+      <div class="mt-10">
+        <InstallBox />
+      </div>
+      <p class="mt-5 text-lg text-lemon/60">
+        Version {cli.version}.{" "}
+        <a class="text-aqua underline-offset-4 hover:underline" href={`${repo}/releases/latest`}>Release notes and checksums</a>
+      </p>
+    </section>
+
+    <section aria-labelledby="next" class="border-t border-magenta/40 bg-night/80 backdrop-blur-md">
+      <div class="mx-auto max-w-7xl px-6 py-20 sm:px-10">
+        <h2 id="next" class="text-5xl font-black uppercase tracking-tight text-lemon">Then</h2>
+        <ol class="mt-8 grid max-w-5xl gap-x-10 gap-y-8 sm:grid-cols-2">
+          {
+            steps.map((s, i) => (
+              <li class="grid grid-cols-[auto_1fr] gap-x-4">
+                <span aria-hidden="true" class="sunset-text text-6xl leading-none font-black">{i + 1}</span>
+                <div>
+                  <code class="font-mono text-lg text-aqua">{s.cmd}</code>
+                  <p class="mt-1 text-xl leading-snug text-lemon/80">{s.text}</p>
+                </div>
+              </li>
+            ))
+          }
+        </ol>
+        <p class="mt-10 text-xl text-lemon/80">
+          Run <code class="font-mono text-base text-aqua">shvi</code> on its own for a menu with all of it.
+        </p>
+      </div>
+    </section>
+  </main>
+
+  <footer class="border-t border-plum/70 bg-night">
+    <div class="mx-auto flex max-w-7xl flex-col gap-2 px-6 py-6 text-base text-lemon/55 sm:flex-row sm:justify-between sm:px-10">
+      <p>Free software under the <a class="underline underline-offset-4 hover:text-lemon" href={`${repo}/blob/main/LICENSE`}>GPL-3.0</a>.</p>
+      <p>A fan project. Not affiliated with Rockstar Games or Take-Two Interactive.</p>
+    </div>
+  </footer>
+</Base>

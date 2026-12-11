@@ -1,0 +1,19 @@
+{
+  "name": "@shvi/web",
+  "private": true,
+  "type": "module",
+  "description": "shvi.lol: the ScriptHook VI website, and the host of the install scripts",
+  "scripts": {
+    "dev": "bun scripts/sync-install.ts && astro dev",
+    "build": "bun scripts/sync-install.ts && astro build",
+    "preview": "astro preview"
+  },
+  "dependencies": {
+    "@fontsource-variable/big-shoulders-display": "^5.3.1",
+    "@fontsource-variable/jetbrains-mono": "^5.3.1",
+    "@fontsource/mr-dafoe": "^5.3.1",
+    "@tailwindcss/vite": "^4.3.5",
+    "astro": "^7.5.0",
+    "tailwindcss": "^4.3.5"
+  }
+}

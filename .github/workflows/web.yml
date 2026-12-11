@@ -1,0 +1,56 @@
+# Builds the website (packages/web, Astro + Tailwind) on pull requests that touch it, and deploys it to GitHub Pages
+# (https://shvi.lol, custom domain set in Settings > Pages) when a release is made (release.yml calls this) or when
+# run by hand. The site also serves install/install.ps1 and install/install.sh, for
+#   irm shvi.lol/install.ps1 | iex          curl -fsSL https://shvi.lol/install.sh | bash
+name: web
+
+on:
+  pull_request:
+    paths: ["packages/web/**", "install/**", "packages/cli/package.json", ".github/workflows/web.yml"]
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      ref:
+        description: "The git ref to build (default: the commit that triggered the run)"
+        type: string
+        default: ""
+      deploy:
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install
+      - name: Build
+        working-directory: packages/web
+        run: bun run build
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: packages/web/dist
+
+  deploy:
+    # A release (workflow_call with deploy) or a manual run on main.
+    if: inputs.deploy || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
+    needs: build
+    runs-on: ubuntu-24.04
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - id: deploy
+        uses: actions/deploy-pages@v4
