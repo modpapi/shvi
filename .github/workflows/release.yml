@@ -1,7 +1,15 @@
-# Releases with release-please. Conventional commits on main (feat:, fix:, feat!:) keep a "release" pull request up to
-# date (version bump in packages/cli/package.json + CHANGELOG). Merging that PR creates the v* tag and GitHub release,
-# and the jobs below then run CI, attach the binaries and install scripts, publish the npm packages (shvi and
-# @shvi/cli-<platform>-<arch>) and deploy shvi.lol.
+# Publishes a release when main carries a version that has no release yet, and keeps the next release PR open
+# (release-please). The same order as modpapi/scripthook-vi and modpapi/scripthook-vi-ps5.
+#
+# Nobody bumps versions by hand. release-please reads the conventional commits merged since the last release and
+# keeps a "chore: release vX.Y.Z" PR that bumps package.json and packages/cli/package.json and adds the "## [X.Y.Z]"
+# section to CHANGELOG.md. Merging that PR is the release: this workflow then runs CI, builds the binaries and the
+# npm packages, and only then tags vX.Y.Z on the merge commit and publishes the GitHub release with every asset in
+# one step. So the "latest" release, which install.sh and install.ps1 download from, always has its binaries. After
+# that it publishes to npm (shvi and @shvi/cli-<platform>-<arch>) and deploys shvi.lol.
+#
+# A push to main whose version is already released publishes nothing and only refreshes the release PR. Running the
+# workflow by hand on main publishes that version again: assets are replaced, npm versions that exist are skipped.
 name: release
 
 on:
@@ -11,34 +19,57 @@ on:
 
 permissions:
   contents: write
-  pull-requests: write
-  id-token: write # npm provenance
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
-  release-please:
+  plan:
     runs-on: ubuntu-24.04
     outputs:
-      release_created: ${{ steps.rp.outputs.release_created }}
-      tag_name: ${{ steps.rp.outputs.tag_name }}
-    steps:
-      - id: rp
-        uses: googleapis/release-please-action@v4
-        with:
-          config-file: release-please-config.json
-          manifest-file: .release-please-manifest.json
-
-  ci:
-    needs: release-please
-    if: needs.release-please.outputs.release_created == 'true'
-    uses: ./.github/workflows/ci.yml
-
-  binaries:
-    needs: [release-please, ci]
-    runs-on: ubuntu-24.04
+      release: ${{ steps.v.outputs.release }}
+      version: ${{ steps.v.outputs.version }}
+      tag: ${{ steps.v.outputs.tag }}
     steps:
       - uses: actions/checkout@v4
-        with:
-          ref: ${{ needs.release-please.outputs.tag_name }}
+      - name: Version, and whether it is released yet
+        id: v
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          root="$(jq -r .version package.json)"
+          cli="$(jq -r .version packages/cli/package.json)"
+          manifest="$(jq -r '."."' .release-please-manifest.json)"
+          if [ "$root" != "$cli" ] || [ "$root" != "$manifest" ]; then
+            echo "::error::versions disagree: package.json $root, packages/cli/package.json $cli, .release-please-manifest.json $manifest" >&2; exit 1
+          fi
+          version="$cli"; tag="v$version"
+          if ! grep -qF "## [$version]" CHANGELOG.md; then
+            echo "::error::CHANGELOG.md has no '## [$version]' section" >&2; exit 1
+          fi
+          release=true
+          if [ "${{ github.event_name }}" = push ] && gh release view "$tag" -R "${{ github.repository }}" >/dev/null 2>&1; then
+            release=false
+            echo "$tag is already released; nothing to do"
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "release=$release" >> "$GITHUB_OUTPUT"
+
+  ci:
+    needs: plan
+    if: needs.plan.outputs.release == 'true'
+    uses: ./.github/workflows/ci.yml
+
+  package:
+    needs: [plan, ci]
+    runs-on: ubuntu-24.04
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+      TAG: ${{ needs.plan.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
       - name: Binaries
         run: |
@@ -48,25 +79,98 @@ jobs:
             bun build packages/cli/src/cli.ts --compile --minify --target="bun-$t" --outfile "dist/shvi-$t$ext"
           done
           cp install/install.sh install/install.ps1 dist/
-          (cd dist && sha256sum shvi-* install.* > SHA256SUMS.txt && cat SHA256SUMS.txt)
-      - name: Upload to the release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ needs.release-please.outputs.tag_name }}
-        run: gh release upload "$TAG" dist/* --clobber
+      - name: The binary says the version it is released as
+        run: test "$(./dist/shvi-linux-x64 --version | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -n 1)" = "$VERSION"
+      - name: Checksums
+        run: cd dist && sha256sum shvi-* install.* > SHA256SUMS.txt && cat SHA256SUMS.txt
       - name: npm packages
         run: bun packages/cli/scripts/npm-pack.ts dist dist-npm
+      - name: Release notes from CHANGELOG.md
+        run: |
+          awk -v h="## [$VERSION]" '
+            index($0, h) == 1 { on = 1; next }
+            on && index($0, "## [") == 1 { exit }
+            on { print }
+          ' CHANGELOG.md > notes.md
+          sdk="$(jq -r .shvi.sdk packages/cli/package.json)"; ps5="$(jq -r .shvi.ps5 packages/cli/package.json)"
+          {
+            echo
+            echo "## Install"
+            echo
+            echo '```sh'
+            echo "irm shvi.lol/install.ps1 | iex                    # Windows (PowerShell)"
+            echo "curl -fsSL https://shvi.lol/install.sh | bash     # Linux, macOS"
+            echo "npm install -g shvi@$VERSION                         # or: bun add -g shvi@$VERSION"
+            echo '```'
+            echo
+            echo "Installs ScriptHook VI [$sdk](https://github.com/modpapi/scripthook-vi/releases/tag/v$sdk) and"
+            echo "ScriptHook VI for PS5 [$ps5](https://github.com/modpapi/scripthook-vi-ps5/releases/tag/v$ps5) by default."
+          } >> notes.md
+          cat notes.md
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-dist
+          path: |
+            dist/shvi-*
+            dist/install.sh
+            dist/install.ps1
+            dist/SHA256SUMS.txt
+            notes.md
+          if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:
           name: npm-packages
           path: dist-npm
           retention-days: 7
+          if-no-files-found: error
+
+  publish:
+    needs: [plan, package]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+    env:
+      TAG: ${{ needs.plan.outputs.tag }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-dist
+          path: .
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          files=(dist/shvi-* dist/install.sh dist/install.ps1 dist/SHA256SUMS.txt)
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${files[@]}" --clobber
+            gh release edit "$TAG" --notes-file notes.md
+          else
+            gh release create "$TAG" "${files[@]}" --target "$GITHUB_SHA" \
+              --title "shvi $TAG" --notes-file notes.md --latest
+          fi
+      # release-please does not publish here (skip-github-release), so tell it this release PR is done;
+      # otherwise it refuses to open the next one while a merged PR is still "autorelease: pending".
+      - name: Mark the merged release PR as released
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh label create "autorelease: tagged" --color ededed --force
+          for pr in $(gh api "repos/$GH_REPO/commits/$GITHUB_SHA/pulls" \
+                        --jq '.[] | select(any(.labels[]; .name == "autorelease: pending")) | .number'); do
+            gh pr edit "$pr" --remove-label "autorelease: pending" --add-label "autorelease: tagged"
+          done
 
   # npm i -g shvi / bun add -g shvi: the platform packages first, then shvi, which depends on them. Needs the NPM_TOKEN
   # secret (a token that can publish shvi and the @shvi scope). A version already on npm is skipped, so re-running is safe.
   npm:
-    needs: binaries
+    needs: publish
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write # npm provenance
     steps:
       - uses: actions/download-artifact@v4
         with:
@@ -89,12 +193,34 @@ jobs:
 
   # shvi.lol shows the released version and serves the install scripts, so it is deployed with each release.
   web:
-    needs: [release-please, binaries]
+    needs: [plan, publish]
     permissions:
       contents: read
       pages: write
       id-token: write
     uses: ./.github/workflows/web.yml
     with:
-      ref: ${{ needs.release-please.outputs.tag_name }}
+      ref: ${{ needs.plan.outputs.tag }}
       deploy: true
+
+  # Opens or refreshes the "chore: release vX.Y.Z" PR from the commits merged since the last release. Runs after
+  # publish (or when there was nothing to publish), so it always sees the latest release.
+  # Repository settings: allow GitHub Actions to create pull requests. With a RELEASE_PLEASE_TOKEN secret
+  # (fine-grained PAT: contents + pull requests write) the release PR also gets the ci.yml and pr-title checks, which
+  # PRs opened with the default token do not.
+  release-pr:
+    needs: [plan, publish]
+    if: >-
+      always() && github.ref == 'refs/heads/main' && needs.plan.result == 'success' &&
+      (needs.plan.outputs.release == 'false' || needs.publish.result == 'success')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+    steps:
+      - uses: googleapis/release-please-action@v4
+        with:
+          token: ${{ secrets.RELEASE_PLEASE_TOKEN || github.token }}
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json

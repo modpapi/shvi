@@ -49,14 +49,21 @@ SDK when needed; `shvi sdk install --ps5` does it up front. See [docs/CLI.md](do
 
 ## Releasing
 
-Releases are cut by [release-please](https://github.com/googleapis/release-please). Conventional commits on `main`
-(`feat:`, `fix:`, `feat!:`) keep a release pull request up to date: the version in `package.json` and
-`packages/cli/package.json`, and `CHANGELOG.md`. Merging it tags `v<version>`, and the `release` workflow then:
+Releases are cut by [release-please](https://github.com/googleapis/release-please). Conventional PR titles on `main`
+(`feat:`, `fix:`, `feat!:`, see [CONTRIBUTING.md](CONTRIBUTING.md)) keep a `chore: release vX.Y.Z` pull request up
+to date: the version in `package.json` and `packages/cli/package.json`, and `CHANGELOG.md`. Merging it is the
+release. The `release` workflow then:
 
 1. runs CI;
-2. attaches the binaries, the install scripts and `SHA256SUMS.txt` to the GitHub release;
-3. publishes `shvi` and `@shvi/cli-<platform>-<arch>` to npm (secret `NPM_TOKEN`);
-4. deploys shvi.lol (Settings > Pages: source GitHub Actions, custom domain `shvi.lol`).
+2. builds the binaries, `SHA256SUMS.txt` and the npm packages;
+3. tags `v<version>` and publishes the GitHub release with the binaries and the install scripts in one step, so
+   the latest release always has its files;
+4. publishes `shvi` and `@shvi/cli-<platform>-<arch>` to npm (secret `NPM_TOKEN`);
+5. deploys shvi.lol (Settings > Pages: source GitHub Actions, custom domain `shvi.lol`).
+
+If CI or a build fails, nothing is tagged or published. To publish a version again, run the workflow by hand on
+`main`. Settings: allow GitHub Actions to create pull requests; an optional `RELEASE_PLEASE_TOKEN` secret makes the
+release PR run the checks.
 
 The `web` workflow builds the site on pull requests; run it by hand on `main` to redeploy between releases.
 
