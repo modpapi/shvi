@@ -1,5 +1,13 @@
 import { describe, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { inflateRawSync } from "node:zlib";
+import pkg from "../package.json";
+import { packageAsset, packageReleases, packageUrl } from "../src/engine";
+import { ps5AddonAsset, ps5AddonUrl, ps5Support } from "../src/ps5";
+import { engineReleases, ps5Releases } from "../src/sdk";
+import { PS5_VERSION, SDK_VERSION } from "../src/version";
 import { Args, BOOLEAN_FLAGS } from "../src/args";
 import { type Manifest, TEMPLATES, toId, validateId, validateManifest, validateVersion } from "../src/project";
 import { TEMPLATE_INFO, render } from "../src/templates";
@@ -39,6 +47,93 @@ describe("args", () => {
     expect(a.opt("targets")).toBe("pc,ps5");
     expect(a.opt("lang")).toBe("c");
     expect(a.passthrough).toEqual(["--frames", "10"]);
+  });
+});
+
+describe("args: values", () => {
+  test("--version takes a value (engine release, project version)", () => {
+    const a = new Args(["--layer", "mods", "--version", "0.3.0", "--yes"], BOOLEAN_FLAGS);
+    expect(a.opt("version")).toBe("0.3.0");
+    expect(a.positional).toEqual([]);
+    const b = new Args(["install", "--ps5", "0.3.0"], BOOLEAN_FLAGS);
+    expect(b.flag("ps5")).toBe(true);
+    expect(b.positional).toEqual(["install", "0.3.0"]);
+  });
+});
+
+describe("where releases come from", () => {
+  const withEnv = (vars: Record<string, string>, fn: () => void) => {
+    const old = Object.fromEntries(Object.keys(vars).map((k) => [k, process.env[k]]));
+    Object.assign(process.env, vars);
+    try {
+      fn();
+    } finally {
+      for (const [k, v] of Object.entries(old)) v === undefined ? delete process.env[k] : (process.env[k] = v);
+    }
+  };
+  test("versions are pinned in package.json", () => {
+    expect(SDK_VERSION).toBe(pkg.shvi.sdk);
+    expect(PS5_VERSION).toBe(pkg.shvi.ps5);
+  });
+  test("PC packages from the engine repo, ps5 from scripthook-vi-ps5", () => {
+    withEnv({}, () => {
+      delete process.env.SHVI_RELEASES_URL;
+      delete process.env.SHVI_PS5_RELEASES_URL;
+      expect(packageAsset("ps5", "0.1.0")).toBe("scripthook-vi-0.1.0-ps5.zip");
+      expect(packageUrl("ps5", "0.1.0")).toBe("https://github.com/modpapi/scripthook-vi-ps5/releases/download/v0.1.0/scripthook-vi-0.1.0-ps5.zip");
+      expect(packageUrl("mods", "0.3.0")).toBe("https://github.com/modpapi/scripthook-vi/releases/download/v0.3.0/scripthook-vi-0.3.0-mods-folder.zip");
+      expect(ps5AddonAsset("0.1.0")).toBe("shvi-sdk-ps5-0.1.0.tar.gz");
+      expect(ps5AddonUrl("0.1.0")).toBe("https://github.com/modpapi/scripthook-vi-ps5/releases/download/v0.1.0/shvi-sdk-ps5-0.1.0.tar.gz");
+    });
+  });
+  test("mirror overrides are separate for the engine and the PS5 port", () => {
+    withEnv({ SHVI_RELEASES_URL: "http://engine.test/rel", SHVI_PS5_RELEASES_URL: "http://ps5.test/rel" }, () => {
+      expect(engineReleases()).toBe("http://engine.test/rel");
+      expect(ps5Releases()).toBe("http://ps5.test/rel");
+      expect(packageReleases("runner")).toBe("http://engine.test/rel");
+      expect(packageUrl("ps5", "0.2.0")).toBe("http://ps5.test/rel/v0.2.0/scripthook-vi-0.2.0-ps5.zip");
+      expect(ps5AddonUrl("0.2.0")).toBe("http://ps5.test/rel/v0.2.0/shvi-sdk-ps5-0.2.0.tar.gz");
+    });
+  });
+  test("SHVI_PS5_REPO points the PS5 downloads at another repository", async () => {
+    const code = `import { ps5AddonUrl } from "./src/ps5"; import { packageUrl } from "./src/engine"; console.log(ps5AddonUrl("0.1.0")); console.log(packageUrl("ps5", "0.1.0")); console.log(packageUrl("game", "0.3.0"));`;
+    const env: Record<string, string | undefined> = { ...process.env, SHVI_PS5_REPO: "me/ps5-fork", SHVI_REPO: "me/engine-fork" };
+    delete env.SHVI_RELEASES_URL;
+    delete env.SHVI_PS5_RELEASES_URL;
+    const p = Bun.spawn(["bun", "-e", code], { cwd: resolve(import.meta.dir, ".."), env, stdout: "pipe", stderr: "pipe" });
+    const out = (await new Response(p.stdout).text()).trim().split(/\r?\n/);
+    expect(await p.exited).toBe(0);
+    expect(out).toEqual([
+      "https://github.com/me/ps5-fork/releases/download/v0.1.0/shvi-sdk-ps5-0.1.0.tar.gz",
+      "https://github.com/me/ps5-fork/releases/download/v0.1.0/scripthook-vi-0.1.0-ps5.zip",
+      "https://github.com/me/engine-fork/releases/download/v0.3.0/scripthook-vi-0.3.0-game-folder.zip",
+    ]);
+  });
+});
+
+describe("PS5 SDK add-on detection", () => {
+  test("add-on, built-in (engine <= 0.2.0), missing, engine checkout", () => {
+    const dir = mkdtempSync(join(tmpdir(), "shvi-ps5-"));
+    try {
+      const sdk = (name: string, files: Record<string, string>) => {
+        const d = join(dir, name);
+        for (const [rel, body] of Object.entries(files)) {
+          mkdirSync(join(d, rel, ".."), { recursive: true });
+          writeFileSync(join(d, rel), body);
+        }
+        mkdirSync(d, { recursive: true });
+        return d;
+      };
+      const base = { "sdk/cmake/ShviMod.cmake": "", "sdk/include/shvi/shvi.h": "" };
+      expect(ps5Support(sdk("addon", { ...base, "sdk/cmake/ShviModPs5.cmake": "", "sdk/cmake/toolchains/ps5.cmake": "", PS5_VERSION: "0.1.0\n", PS5_ENGINE_VERSION: "0.3.0\n" })))
+        .toEqual({ kind: "addon", version: "0.1.0", engine: "0.3.0" });
+      expect(ps5Support(sdk("addon-bare", { ...base, "sdk/cmake/ShviModPs5.cmake": "" }))).toEqual({ kind: "addon", version: undefined, engine: undefined });
+      expect(ps5Support(sdk("old", { ...base, "sdk/cmake/toolchains/ps5.cmake": "" }))).toEqual({ kind: "builtin" });
+      expect(ps5Support(sdk("release", base))).toEqual({ kind: "missing", checkout: false });
+      expect(ps5Support(sdk("checkout", { ...base, ".git/HEAD": "ref: refs/heads/main\n" }))).toEqual({ kind: "missing", checkout: true });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 

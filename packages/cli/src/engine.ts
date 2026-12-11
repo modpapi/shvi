@@ -3,7 +3,7 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, rmdirSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { LAYERS, type LayerId, type PackageName, type Target, forget, remember } from "./layers";
-import { SDK_REPO } from "./sdk";
+import { engineReleases, fetchRelease, ps5Releases } from "./sdk";
 import { CliError, log } from "./ui";
 import { readZip } from "./zip";
 import { installFullTable, restoreDefaultTable } from "./features";
@@ -49,10 +49,12 @@ export interface Package {
 
 export interface Source {
   from?: string; // a zip, or a folder (an install prefix with runner/ mods/ game/, or a layout folder)
-  version: string; // the release to download when `from` is not given
+  version: string; // the release to download when `from` is not given: the engine release, or the PS5 release for "ps5"
 }
 
-const RELEASES = () => process.env.SHVI_RELEASES_URL || `https://github.com/${SDK_REPO}/releases/download`;
+// The PC packages come from the engine releases (modpapi/scripthook-vi), the ps5 package from modpapi/scripthook-vi-ps5.
+export const packageReleases = (name: PackageName) => (name === "ps5" ? ps5Releases() : engineReleases());
+export const packageUrl = (name: PackageName, version: string) => `${packageReleases(name)}/v${version}/${packageAsset(name, version)}`;
 export const packageAsset = (name: PackageName, version: string) => `scripthook-vi-${version}-${name === "runner" ? "runner" : name === "mods" ? "mods-folder" : name === "game" ? "game-folder" : "ps5"}.zip`;
 
 function readDirFiles(dir: string, into: Map<string, Uint8Array>, base = dir): void {
@@ -92,20 +94,9 @@ export async function loadPackage(name: PackageName, src: Source): Promise<Packa
     return { name, version: src.version, files, extras, from: root };
   }
   const asset = packageAsset(name, src.version);
-  const url = `${RELEASES()}/v${src.version}/${asset}`;
-  log.step(`downloading ${url}`);
-  const res = await fetch(url);
-  if (!res.ok) throw new CliError(`download failed: HTTP ${res.status} for ${url}\n  (is v${src.version} released? use --from <zip or folder> for a local build)`);
-  const bytes = new Uint8Array(await res.arrayBuffer());
-  const sums = await fetch(`${RELEASES()}/v${src.version}/SHA256SUMS.txt`).then((r) => (r.ok ? r.text() : "")).catch(() => "");
-  const line = sums.split(/\r?\n/).find((l) => l.trim().endsWith(asset));
-  if (line) {
-    const want = line.trim().split(/\s+/)[0].toLowerCase();
-    const got = new Bun.CryptoHasher("sha256").update(bytes).digest("hex");
-    if (want !== got) throw new CliError(`${asset}: SHA-256 does not match SHA256SUMS.txt (download corrupted or altered)`);
-    log.ok("SHA-256 checked");
-  } else log.warn("no SHA256SUMS.txt entry for this download: not verified");
-  return fromZip(bytes, name, src.version, url);
+  const repo = name === "ps5" ? "scripthook-vi-ps5" : "scripthook-vi";
+  const bytes = await fetchRelease(packageReleases(name), src.version, asset, `is ${repo} v${src.version} released? use --from <zip or folder> for a local build`);
+  return fromZip(bytes, name, src.version, packageUrl(name, src.version));
 }
 
 // ---- the plan: exactly which files go where

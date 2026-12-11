@@ -11,6 +11,7 @@ import { cmdPlatform } from "./cmd_platform";
 import { cmdPlugin } from "./cmd_plugin";
 import { cmdUi } from "./cmd_ui";
 import { CliError, banner, c, closePrompts, log, tuiOn } from "./ui";
+import { PS5_REPO, SDK_REPO } from "./sdk";
 import { VERSION } from "./version";
 
 const HELP = `${c.bold("usage:")} shvi <command> [options]
@@ -18,7 +19,7 @@ const HELP = `${c.bold("usage:")} shvi <command> [options]
 ${c.bold("Install the mod loader")}            (no arguments in a terminal opens the menu: shvi ui)
   install                 guided: layer (larp, mods folder, patched VIctory, PC, PS5), folder, components
       --layer larp|mods|game|pc|ps5  --path <folder>  --host <ps5 ip>  --components core,plugins,lua,js,dotnet,samples,full_table
-      --from <zip|folder>  --version <v>  --dry-run  --yes
+      --from <zip|folder>  --version <engine release>  --ps5-version <PS5 release> (--layer ps5)  --dry-run  --yes
   uninstall               remove what shvi installed (your plugins and scripts stay)
   status                  engines shvi installed on this PC
   features [list|enable|disable|toggle <name>]   console, hot_reload, script_reload, overlay, crash_report, full_table
@@ -31,7 +32,7 @@ ${c.bold("Create")}
   platform list|add|remove <pc|ps5>              change the platforms of this project
 
 ${c.bold("Build and test")}                      (run inside a mod folder, or --project <dir>)
-  build   [--target pc|ps5|sim|all] [--debug]   cmake configure + build, per target
+  build   [--target pc|ps5|sim|all] [--debug]   cmake configure + build, per target (ps5 fetches the PS5 SDK add-on)
   test    [--target pc|sim]                     build, then run the mod in the simulator (ctest)
   sim     [-- <shvi_sim args>]                  run the mod in the simulator (menu as text)
   package [--target pc|ps5] [--with-runtime]    dist/<id>-<version>-<target>.zip
@@ -42,11 +43,15 @@ ${c.bold("Run it")}
   deploy ps5 --host <ip> [--dry-run] [--yes]    FTP the image, send ScriptHookVI.elf to elfldr :9021
 
 ${c.bold("Setup")}
-  doctor [--install-ps5-sdk]                    check cmake, MSVC, WSL, ps5-payload-sdk, SDK
+  doctor [--install-ps5-sdk]                    check cmake, MSVC, WSL, ps5-payload-sdk, SDK, PS5 SDK add-on
   sdk path [version] | sdk install [version]    where the ScriptHook VI SDK is / download it
+      --ps5  --ps5-version <v>  --force         also unpack the PS5 SDK add-on into it
 
   --sdk <dir>   use this SDK (a checkout or unpacked release); also SHVI_SDK
   --version     print the version
+
+Engine, SDK and PC packages: ${SDK_REPO}. PS5 package and SDK add-on: ${PS5_REPO}.
+Environment variables and every option: docs/CLI.md (https://github.com/modpapi/shvi/blob/main/docs/CLI.md)
 `;
 
 async function main(argv: string[]): Promise<number> {

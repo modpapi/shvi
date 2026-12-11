@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { gzipSync } from "node:zlib";
 import { COMPONENTS, classify, installEngine, loadPackage, plan, readReceipt, uninstallEngine } from "../src/engine";
 import { FEATURES, findFeature, installFullTable, isOn, nativeTableIsFull, restoreDefaultTable, setFeature } from "../src/features";
 import { LAYERS, resolveTarget } from "../src/layers";
@@ -580,4 +581,155 @@ describe("look", () => {
     expect(gradient("hello world", NEON).replace(/\x1b\[[0-9;]*m/g, "")).toBe("hello world");
     expect(visibleLength(selectedRow("abc", 10, 3)) >= 3).toBe(true);
   });
+});
+
+// A .tar.gz written here (ustar headers + gzip), so the test needs no tar to build its fixture.
+function tarGz(files: Record<string, string>): Uint8Array {
+  const blocks: Uint8Array[] = [];
+  const field = (h: Uint8Array, at: number, len: number, s: string) => h.set(enc(s).subarray(0, len), at);
+  for (const [name, body] of Object.entries(files)) {
+    const data = enc(body);
+    const h = new Uint8Array(512);
+    field(h, 0, 100, name);
+    field(h, 100, 8, "0000644\0");
+    field(h, 108, 8, "0000000\0");
+    field(h, 116, 8, "0000000\0");
+    field(h, 124, 12, data.length.toString(8).padStart(11, "0") + "\0");
+    field(h, 136, 12, "00000000000\0");
+    field(h, 148, 8, "        ");
+    field(h, 156, 1, "0");
+    field(h, 257, 6, "ustar\0");
+    field(h, 263, 2, "00");
+    const sum = h.reduce((a, b) => a + b, 0);
+    field(h, 148, 8, sum.toString(8).padStart(6, "0") + "\0 ");
+    blocks.push(h, data, new Uint8Array((512 - (data.length % 512)) % 512));
+  }
+  blocks.push(new Uint8Array(1024));
+  return new Uint8Array(gzipSync(Buffer.concat(blocks)));
+}
+
+// A fake GitHub release server: <base>/v<version>/<asset>, counting requests.
+function releaseServer(assets: Record<string, Uint8Array | string>) {
+  const hits: string[] = [];
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(req) {
+      const path = new URL(req.url).pathname;
+      hits.push(path);
+      const body = assets[path];
+      return body === undefined ? new Response("not found", { status: 404 }) : new Response(body);
+    },
+  });
+  return { base: `http://127.0.0.1:${server.port}/rel`, hits, stop: () => server.stop(true) };
+}
+
+const sha256 = (b: Uint8Array) => new Bun.CryptoHasher("sha256").update(b).digest("hex");
+
+const ADDON = (v: string) => ({
+  [`shvi-sdk-ps5-${v}/sdk/cmake/ShviModPs5.cmake`]: "# ps5\n",
+  [`shvi-sdk-ps5-${v}/sdk/cmake/toolchains/ps5.cmake`]: "# toolchain\n",
+  [`shvi-sdk-ps5-${v}/platforms/ps5/README.md`]: "ps5\n",
+  [`shvi-sdk-ps5-${v}/runtime/ps5/ScriptHookVI.elf`]: "\x7fELF runtime",
+  [`shvi-sdk-ps5-${v}/PS5_VERSION`]: `${v}\n`,
+  [`shvi-sdk-ps5-${v}/PS5_ENGINE_VERSION`]: "0.3.0\n",
+});
+
+function fakeSdk(dir: string, extra: Record<string, string> = {}): string {
+  for (const [rel, body] of Object.entries({ "sdk/cmake/ShviMod.cmake": "# engine\n", "sdk/include/shvi/shvi.h": "", ...extra })) put(dir, rel, body);
+  return dir;
+}
+
+describe("PS5 from modpapi/scripthook-vi-ps5", () => {
+  test("the SDK add-on unpacks over a release SDK, checked against SHA256SUMS.txt", async () => {
+    const { ensurePs5Addon, ps5Support } = await import("../src/ps5");
+    const tgz = tarGz(ADDON("0.1.0"));
+    const srv = releaseServer({
+      "/rel/v0.1.0/shvi-sdk-ps5-0.1.0.tar.gz": tgz,
+      "/rel/v0.1.0/SHA256SUMS.txt": `${sha256(tgz)}  shvi-sdk-ps5-0.1.0.tar.gz\n`,
+      "/rel/v0.1.1/shvi-sdk-ps5-0.1.1.tar.gz": tgz,
+      "/rel/v0.1.1/SHA256SUMS.txt": `${"0".repeat(64)}  shvi-sdk-ps5-0.1.1.tar.gz\n`,
+    });
+    process.env.SHVI_PS5_RELEASES_URL = srv.base;
+    try {
+      const sdk = fakeSdk(join(tmp, "addon-sdk"));
+      expect(ps5Support(sdk)).toEqual({ kind: "missing", checkout: false });
+      await ensurePs5Addon(sdk, { version: "0.1.0", engine: "0.3.0" });
+      expect(ps5Support(sdk)).toEqual({ kind: "addon", version: "0.1.0", engine: "0.3.0" });
+      expect(readFileSync(join(sdk, "sdk", "cmake", "toolchains", "ps5.cmake"), "utf8")).toBe("# toolchain\n");
+      expect(readFileSync(join(sdk, "sdk", "cmake", "ShviMod.cmake"), "utf8")).toBe("# engine\n"); // the engine's files stay
+      expect(existsSync(join(sdk, "runtime", "ps5", "ScriptHookVI.elf"))).toBe(true);
+      expect(readdirSync(sdk).some((n) => n.endsWith(".tar.gz"))).toBe(false); // the download is cleaned up
+      const before = srv.hits.length;
+      await ensurePs5Addon(sdk, { version: "0.1.0" });
+      expect(srv.hits.length).toBe(before); // present: nothing downloaded
+
+      const bad = fakeSdk(join(tmp, "addon-bad"));
+      await expect(ensurePs5Addon(bad, { version: "0.1.1" })).rejects.toThrow(/SHA-256 does not match/);
+      expect(ps5Support(bad).kind).toBe("missing");
+      await expect(ensurePs5Addon(bad, { version: "9.9.9" })).rejects.toThrow(/scripthook-vi-ps5 v9\.9\.9 released/);
+
+      // An engine git checkout is never written into; an engine SDK up to v0.2.0 builds PS5 itself.
+      const checkout = fakeSdk(join(tmp, "addon-checkout"), { ".git/HEAD": "ref: refs/heads/main\n" });
+      const old = fakeSdk(join(tmp, "addon-old"), { "sdk/cmake/toolchains/ps5.cmake": "# old\n" });
+      const n = srv.hits.length;
+      expect((await ensurePs5Addon(checkout, { version: "0.1.0" })).kind).toBe("missing");
+      expect((await ensurePs5Addon(old, { version: "0.1.0" })).kind).toBe("builtin");
+      expect(srv.hits.length).toBe(n);
+      expect(existsSync(join(checkout, "sdk", "cmake", "ShviModPs5.cmake"))).toBe(false);
+      expect(readFileSync(join(old, "sdk", "cmake", "toolchains", "ps5.cmake"), "utf8")).toBe("# old\n");
+    } finally {
+      delete process.env.SHVI_PS5_RELEASES_URL;
+      srv.stop();
+    }
+  }, 30000);
+
+  test("shvi sdk install --ps5, and install --layer ps5 downloads from the PS5 releases", async () => {
+    const tgz = tarGz(ADDON("0.1.0"));
+    const zip = makeZip([
+      { name: "ScriptHookVI.elf", data: enc("\x7fELF runtime") },
+      { name: "mods/trainer.elf", data: enc("\x7fELF trainer") },
+      { name: "INSTALL.txt", data: enc("x") },
+    ]);
+    const srv = releaseServer({
+      "/rel/v0.1.0/shvi-sdk-ps5-0.1.0.tar.gz": tgz,
+      "/rel/v0.1.0/scripthook-vi-0.1.0-ps5.zip": zip,
+      "/rel/v0.1.0/SHA256SUMS.txt": `${sha256(tgz)}  shvi-sdk-ps5-0.1.0.tar.gz\n${sha256(zip)}  scripthook-vi-0.1.0-ps5.zip\n`,
+    });
+    const home = join(tmp, "home");
+    const sdk = fakeSdk(join(home, "sdk", "0.1.0"));
+    const run = async (...args: string[]) => {
+      const p = Bun.spawn(["bun", CLI, ...args], {
+        cwd: tmp,
+        stdout: "pipe",
+        stderr: "pipe",
+        stdin: "ignore",
+        // the engine mirror points nowhere: everything PS5 must come from the PS5 releases
+        env: { ...process.env, SHVI_HOME: home, NO_COLOR: "1", SHVI_PS5_RELEASES_URL: srv.base, SHVI_RELEASES_URL: "http://127.0.0.1:9/none" },
+      });
+      const [out, err, code] = [await new Response(p.stdout).text(), await new Response(p.stderr).text(), await p.exited];
+      return { code, out: out + err };
+    };
+    try {
+      let r = await run("sdk", "install", "0.1.0", "--ps5");
+      expect(r.code).toBe(0);
+      expect(r.out).toContain("PS5 SDK add-on 0.1.0 installed");
+      expect(existsSync(join(sdk, "sdk", "cmake", "ShviModPs5.cmake"))).toBe(true);
+      r = await run("sdk", "install", "0.1.0", "--ps5");
+      expect(r.out).toContain("already installed");
+
+      r = await run("install", "--layer", "ps5", "--host", "127.0.0.1", "--mod", "trainer", "--dry-run", "--yes");
+      expect(r.code).toBe(0);
+      expect(r.out).toContain(`${srv.base}/v0.1.0/scripthook-vi-0.1.0-ps5.zip`);
+      expect(r.out).toContain("SHA-256 checked");
+      r = await run("install", "--layer", "ps5", "--host", "127.0.0.1", "--version", "0.3.0", "--dry-run", "--yes");
+      expect(r.code).not.toBe(0);
+      expect(r.out).toContain("--ps5-version");
+      r = await run("install", "--layer", "ps5", "--host", "127.0.0.1", "--ps5-version", "v0.2.0", "--dry-run", "--yes");
+      expect(r.code).not.toBe(0);
+      expect(r.out).toContain(`${srv.base}/v0.2.0/scripthook-vi-0.2.0-ps5.zip`);
+    } finally {
+      srv.stop();
+    }
+  }, 30000);
 });

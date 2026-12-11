@@ -1,7 +1,7 @@
 // shvi install | uninstall | status: put the ScriptHook VI engine into a game layer, or take it out.
 //   shvi install                                  guided (arrow keys): layer, folder, components
 //   shvi install --layer larp --path <Larp>       no questions: --yes
-//   shvi install --layer ps5 --host 192.168.1.50  FTP the mod image, send ScriptHookVI.elf
+//   shvi install --layer ps5 --host 192.168.1.50  FTP the mod image, send ScriptHookVI.elf (from modpapi/scripthook-vi-ps5)
 //   shvi install --from dist/win64 | <zip>        a local build instead of the release download
 import { existsSync, readFileSync } from "node:fs";
 import { basename, dirname } from "node:path";
@@ -10,7 +10,7 @@ import { COMPONENTS, type ComponentId, type Package, installEngine, loadPackage,
 import { ftpUpload, sendElf } from "./cmd_deploy";
 import { LAYERS, LAYER_IDS, type InstallRecord, type LayerId, type Target, detectInstalls, readRegistry, resolveTarget } from "./layers";
 import { CliError, c, confirm, log, multiSelect, select, text } from "./ui";
-import { SDK_VERSION } from "./version";
+import { PS5_VERSION, SDK_VERSION } from "./version";
 
 const LAUNCH: Record<LayerId, string[]> = {
   larp: ["Start the game with series-x.cmd or series-s.cmd as usual.", "Press F4 in the game window for the trainer."],
@@ -46,7 +46,11 @@ export async function cmdInstall(a: Args): Promise<void> {
       "larp",
     );
   }
-  const version = a.opt("version")?.replace(/^v/, "") ?? SDK_VERSION;
+  // --version picks the engine release (PC layers); the PS5 port has its own releases, picked with --ps5-version.
+  const v = (k: string) => a.opt(k)?.replace(/^v/, "");
+  if (layer === "ps5" && a.opt("version")) throw new CliError("--version picks the engine release; the PS5 port has its own: --ps5-version <v>");
+  if (layer !== "ps5" && a.opt("ps5-version")) throw new CliError(`--ps5-version is for --layer ps5; the ${layer} layer takes --version <engine release>`);
+  const version = layer === "ps5" ? v("ps5-version") ?? PS5_VERSION : v("version") ?? SDK_VERSION;
   const from = a.opt("from");
   const pkgName = LAYERS[layer].package;
 

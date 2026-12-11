@@ -38,7 +38,8 @@ export class Args {
 }
 
 // Every boolean flag any command takes (so "--yes my-mod" does not eat "my-mod").
+// "version" is not one: it takes a value (install --version 0.3.0, new --version 1.0.0); `shvi --version` is the command.
 export const BOOLEAN_FLAGS = [
-  "yes", "force", "ci", "no-ci", "git", "no-git", "help", "version", "debug", "dry-run",
-  "install-ps5-sdk", "with-runtime", "draw", "verbose", "all",
+  "yes", "force", "ci", "no-ci", "git", "no-git", "help", "debug", "dry-run",
+  "install-ps5-sdk", "ps5", "with-runtime", "draw", "verbose", "all",
 ];

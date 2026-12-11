@@ -1,11 +1,12 @@
 // shvi doctor: what can this machine build, and how to fix what it cannot.
 // shvi doctor --install-ps5-sdk: fetch ps5-payload-sdk into ~/.shvi/ps5-payload-sdk (Linux, or WSL from Windows).
-// shvi sdk [path|install [version]]
+// shvi sdk [path|install [version] [--ps5]]
 import { mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import type { Args } from "./args";
 import { findProject } from "./project";
-import { SHVI_HOME, installSdk, locateSdk } from "./sdk";
+import { CHECKOUT_HINT, ensurePs5Addon, ps5Support } from "./ps5";
+import { PS5_REPO, SHVI_HOME, installSdk, locateSdk } from "./sdk";
 import {
   PS5_SDK_URL,
   PS5_SDK_VERSION,
@@ -18,7 +19,7 @@ import {
   toWslPath,
 } from "./toolchain";
 import { CliError, c, log } from "./ui";
-import { SDK_VERSION, VERSION, installMethod } from "./version";
+import { PS5_VERSION, SDK_VERSION, VERSION, installMethod } from "./version";
 
 type Row = [ok: boolean | null, what: string, detail: string, fix?: string];
 
@@ -63,10 +64,12 @@ export async function cmdDoctor(a: Args): Promise<void> {
   let version = SDK_VERSION;
   let projectDir: string | undefined;
   let manifestPath: string | undefined;
+  let wantsPs5 = true; // no project: report the PS5 add-on as if it were needed
   try {
     const p = findProject();
     projectDir = p.dir;
     version = p.manifest.sdk.version;
+    wantsPs5 = p.manifest.targets.includes("ps5");
     manifestPath = p.manifest.sdk.path;
     rows.push([true, "project", `${p.manifest.name} (${p.manifest.id} ${p.manifest.version}), targets ${p.manifest.targets.join(", ")}`]);
   } catch {
@@ -74,6 +77,19 @@ export async function cmdDoctor(a: Args): Promise<void> {
   }
   const sdk = locateSdk({ flag: a.opt("sdk"), projectDir, manifestPath, version });
   rows.push([!!sdk, `ScriptHook VI SDK ${version}`, sdk ? `${sdk.dir} (${sdk.how})` : "not installed", `shvi sdk install ${version}`]);
+
+  // The PS5 SDK add-on (modpapi/scripthook-vi-ps5): engine SDKs after v0.2.0 need it for --target ps5.
+  const what = `PS5 SDK add-on (target ps5)`;
+  if (!sdk) rows.push([null, what, "no SDK to check"]);
+  else {
+    const s = ps5Support(sdk.dir);
+    if (s.kind === "addon") rows.push([true, what, `PS5_VERSION ${s.version ?? "?"}, PS5_ENGINE_VERSION ${s.engine ?? "?"}${s.engine && s.engine !== version ? c.yellow(`  (this SDK is ${version})`) : ""}`]);
+    else if (s.kind === "builtin") rows.push([true, what, "not needed: this SDK builds PS5 itself (engine up to v0.2.0)"]);
+    else {
+      const fix = s.checkout ? CHECKOUT_HINT(sdk.dir).replace(/\n\s*/g, " ") : `shvi sdk install ${version} --ps5   (${PS5_REPO} v${PS5_VERSION}; shvi build --target ps5 also fetches it)`;
+      rows.push([wantsPs5 ? false : null, what, wantsPs5 ? "not installed" : "not installed (this project has no ps5 target)", fix]);
+    }
+  }
 
   for (const [ok, what, detail, fix] of rows) {
     const mark = ok === null ? c.dim("·") : ok ? c.green("✓") : c.red("✗");
@@ -111,7 +127,15 @@ async function installPs5Sdk(): Promise<void> {
 export async function cmdSdk(a: Args): Promise<void> {
   const sub = a.positional[0] ?? "path";
   if (sub === "install") {
-    await installSdk(a.positional[1] ?? SDK_VERSION, a.flag("force"));
+    const version = a.positional[1]?.replace(/^v/, "") ?? SDK_VERSION;
+    const dir = await installSdk(version, a.flag("force"));
+    const ps5Version = a.opt("ps5-version")?.replace(/^v/, "");
+    if (a.flag("ps5") || ps5Version) {
+      const had = ps5Support(dir).kind === "addon";
+      const s = await ensurePs5Addon(dir, { version: ps5Version ?? PS5_VERSION, engine: version, force: a.flag("force") });
+      if (s.kind === "builtin") log.ok(`SDK ${version} builds PS5 itself: no add-on needed`);
+      else if (s.kind === "addon" && had && !a.flag("force")) log.ok(`PS5 SDK add-on ${s.version ?? "(unknown version)"} already installed in ${dir}`);
+    }
     return;
   }
   if (sub === "path") {
@@ -129,5 +153,5 @@ export async function cmdSdk(a: Args): Promise<void> {
     console.log(hit.dir);
     return;
   }
-  throw new CliError("shvi sdk path [version] | shvi sdk install [version] [--force]");
+  throw new CliError("shvi sdk path [version] | shvi sdk install [version] [--ps5] [--ps5-version <v>] [--force]");
 }
