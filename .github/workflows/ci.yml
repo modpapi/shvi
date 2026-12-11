@@ -1,7 +1,7 @@
 # Tests the CLI on Windows and Linux. The end-to-end job builds a mod from every template against the engine
-# SDK, taken from a checkout of modpapi/scripthook-vi at a fixed release, so engine changes cannot break this CI
-# unannounced (override with the SHVI_ENGINE_REF repository variable). v0.2.0 is the last engine release with the
-# PS5 platform, which the templates still build for; scripthook-vi main moved it to scripthook-vi-ps5.
+# SDK, taken from a checkout of modpapi/scripthook-vi at the release the CLI installs by default ("shvi.sdk" in
+# packages/cli/package.json), so the combination that users get is the one that is tested, and engine changes
+# cannot break this CI unannounced. The SHVI_ENGINE_REF repository variable overrides the ref.
 name: ci
 
 on:
@@ -47,10 +47,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
+      - name: Engine release to test against (shvi.sdk)
+        id: engine
+        run: echo "ref=v$(jq -r .shvi.sdk packages/cli/package.json)" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
         with:
           repository: modpapi/scripthook-vi
-          ref: ${{ vars.SHVI_ENGINE_REF || 'v0.2.0' }}
+          ref: ${{ vars.SHVI_ENGINE_REF || steps.engine.outputs.ref }}
           path: engine
       - name: Linux toolchain
         if: runner.os == 'Linux'
