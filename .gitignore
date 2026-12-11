@@ -3,3 +3,4 @@ dist/
 *.log
 nul
 .DS_Store
+dist-npm/

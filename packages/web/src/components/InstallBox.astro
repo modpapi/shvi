@@ -1,0 +1,135 @@
+---
+// The install commands, one tab per way of installing. The tab for the visitor's OS opens first (see the script).
+import cli from "../../../cli/package.json";
+const v = cli.version;
+
+type Method = { id: string; label: string; prompt: string; cmd: string; pin?: string; note: string };
+
+const methods: Method[] = [
+  {
+    id: "windows",
+    label: "Windows",
+    prompt: "PS>",
+    cmd: "irm shvi.lol/install.ps1 | iex",
+    pin: `& ([scriptblock]::Create((irm shvi.lol/install.ps1))) -Version ${v}`,
+    note: "Puts shvi.exe in %USERPROFILE%\\.shvi\\bin, adds it to your PATH and downloads the ScriptHook VI SDK.",
+  },
+  {
+    id: "unix",
+    label: "macOS & Linux",
+    prompt: "$",
+    cmd: "curl -fsSL https://shvi.lol/install.sh | bash",
+    pin: `curl -fsSL https://shvi.lol/install.sh | bash -s -- --version ${v}`,
+    note: "Puts shvi in ~/.shvi/bin and downloads the SDK. Linux x64, and macOS on Intel or Apple silicon.",
+  },
+  {
+    id: "npm",
+    label: "npm",
+    prompt: "$",
+    cmd: "npm install -g shvi",
+    pin: `npm install -g shvi@${v}`,
+    note: "Installs the shvi binary for your platform. The SDK downloads the first time a command needs it.",
+  },
+  {
+    id: "bun",
+    label: "bun",
+    prompt: "$",
+    cmd: "bun add -g shvi",
+    pin: `bun add -g shvi@${v}`,
+    note: "Installs the shvi binary for your platform. The SDK downloads the first time a command needs it.",
+  },
+];
+---
+
+<div data-install class="relative w-full max-w-2xl">
+  <!-- A sunset rim under the box. -->
+  <div aria-hidden="true" class="absolute -inset-px rounded-[14px] bg-gradient-to-br from-lemon via-tangerine to-magenta opacity-80"></div>
+  <div class="relative rounded-[13px] bg-ink/90 backdrop-blur-md">
+    <div role="tablist" aria-label="How to install shvi" class="flex flex-wrap gap-1 border-b border-plum px-2 pt-2">
+      {
+        methods.map((m, i) => (
+          <button
+            role="tab"
+            id={`tab-${m.id}`}
+            aria-controls={`panel-${m.id}`}
+            aria-selected={i === 0 ? "true" : "false"}
+            tabindex={i === 0 ? 0 : -1}
+            data-tab={m.id}
+            class="relative shrink-0 rounded-t-md px-3 pt-2 pb-2.5 text-lg sm:px-4 font-extrabold tracking-wide text-lemon/55 transition-colors hover:text-lemon aria-selected:text-lemon aria-selected:after:absolute aria-selected:after:inset-x-3 aria-selected:after:-bottom-px aria-selected:after:h-[3px] aria-selected:after:rounded-full aria-selected:after:bg-magenta aria-selected:after:shadow-[0_0_12px_var(--color-magenta)]"
+          >
+            {m.label}
+          </button>
+        ))
+      }
+    </div>
+
+    {
+      methods.map((m, i) => (
+        <div role="tabpanel" id={`panel-${m.id}`} aria-labelledby={`tab-${m.id}`} hidden={i !== 0} data-panel={m.id} class="p-5 sm:p-6">
+          <div class="flex flex-wrap items-center gap-x-3 gap-y-3 rounded-lg bg-night px-4 py-3.5 font-mono text-[13px] ring-1 ring-plum sm:flex-nowrap sm:text-[15px]">
+            <span aria-hidden="true" class="select-none text-magenta">{m.prompt}</span>
+            <code class="min-w-0 flex-1 basis-[calc(100%-3rem)] text-lemon sm:basis-auto sm:overflow-x-auto sm:whitespace-nowrap sm:[scrollbar-width:none]">{m.cmd}</code>
+            <button
+              type="button"
+              data-copy={m.cmd}
+              class="ml-auto shrink-0 rounded-md bg-magenta px-3 py-1.5 font-display text-base font-extrabold text-ink transition hover:bg-lemon active:scale-95"
+            >
+              Copy
+            </button>
+          </div>
+          <p class="mt-4 max-w-prose text-lg leading-snug text-lemon/80">{m.note}</p>
+          {m.pin && (
+            <p class="mt-3 font-mono text-[13px] text-lemon/50">
+              <span class="font-display text-base text-aqua/80">Pin a version: </span>
+              <code class="break-all">{m.pin}</code>
+            </p>
+          )}
+        </div>
+      ))
+    }
+  </div>
+  <p data-copied role="status" aria-live="polite" class="sr-only"></p>
+</div>
+
+<script>
+  const root = document.querySelector<HTMLElement>("[data-install]")!;
+  const tabs = [...root.querySelectorAll<HTMLButtonElement>("[data-tab]")];
+  const status = root.querySelector<HTMLElement>("[data-copied]")!;
+
+  function select(id: string, focus = false) {
+    for (const t of tabs) {
+      const on = t.dataset.tab === id;
+      t.setAttribute("aria-selected", String(on));
+      t.tabIndex = on ? 0 : -1;
+      if (on && focus) t.focus();
+    }
+    for (const p of root.querySelectorAll<HTMLElement>("[data-panel]")) p.hidden = p.dataset.panel !== id;
+  }
+
+  // Open the tab for this OS.
+  const ua = navigator.userAgent;
+  if (!/Windows/i.test(ua)) select("unix");
+
+  tabs.forEach((t, i) => {
+    t.addEventListener("click", () => select(t.dataset.tab!));
+    t.addEventListener("keydown", (e) => {
+      const step = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0;
+      if (!step) return;
+      e.preventDefault();
+      select(tabs[(i + step + tabs.length) % tabs.length].dataset.tab!, true);
+    });
+  });
+
+  for (const b of root.querySelectorAll<HTMLButtonElement>("[data-copy]")) {
+    b.addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText(b.dataset.copy!);
+        b.textContent = "Copied";
+        status.textContent = "Command copied";
+      } catch {
+        b.textContent = "Select it";
+      }
+      setTimeout(() => (b.textContent = "Copy"), 1600);
+    });
+  }
+</script>
