@@ -14,7 +14,6 @@
     },
     "packages/web": {
       "name": "@shvi/web",
-      "version": "0.1.0",
       "dependencies": {
         "@fontsource-variable/big-shoulders-display": "^5.3.1",
         "@fontsource-variable/jetbrains-mono": "^5.3.1",

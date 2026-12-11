@@ -42,8 +42,15 @@ the CLI targets by default is `shvi.sdk` in `packages/cli/package.json`.
 
 ## Releasing
 
-Push a `v<version>` tag matching `packages/cli/package.json`. The `release` workflow publishes the binaries, the
-install scripts and `SHA256SUMS.txt` to GitHub, then the npm packages when the `NPM_TOKEN` secret is set. The `web`
-workflow deploys shvi.lol from `main` (Settings > Pages: source GitHub Actions, custom domain `shvi.lol`).
+Releases are cut by [release-please](https://github.com/googleapis/release-please). Conventional commits on `main`
+(`feat:`, `fix:`, `feat!:`) keep a release pull request up to date: the version in `package.json` and
+`packages/cli/package.json`, and `CHANGELOG.md`. Merging it tags `v<version>`, and the `release` workflow then:
+
+1. runs CI;
+2. attaches the binaries, the install scripts and `SHA256SUMS.txt` to the GitHub release;
+3. publishes `shvi` and `@shvi/cli-<platform>-<arch>` to npm (secret `NPM_TOKEN`);
+4. deploys shvi.lol (Settings > Pages: source GitHub Actions, custom domain `shvi.lol`).
+
+The `web` workflow builds the site on pull requests; run it by hand on `main` to redeploy between releases.
 
 GPL-3.0, see [LICENSE](LICENSE).

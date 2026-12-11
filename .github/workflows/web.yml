@@ -1,30 +1,35 @@
-# Builds the website (packages/web, Astro) on every change, and deploys it to GitHub Pages from main. The site is
-# https://shvi.lol (custom domain set in Settings > Pages) and also serves install/install.ps1 and install/install.sh,
-# so `irm shvi.lol/install.ps1 | iex` and `curl -fsSL https://shvi.lol/install.sh | bash` always run the scripts on main.
+# Builds the website (packages/web, Astro + Tailwind) on pull requests that touch it, and deploys it to GitHub Pages
+# (https://shvi.lol, custom domain set in Settings > Pages) when a release is made (release.yml calls this) or when
+# run by hand. The site also serves install/install.ps1 and install/install.sh, for
+#   irm shvi.lol/install.ps1 | iex          curl -fsSL https://shvi.lol/install.sh | bash
 name: web
 
 on:
-  push:
-    branches: [main]
-    paths: ["packages/web/**", "install/**", "packages/cli/package.json", ".github/workflows/web.yml"]
   pull_request:
-    paths: ["packages/web/**", "install/**", ".github/workflows/web.yml"]
+    paths: ["packages/web/**", "install/**", "packages/cli/package.json", ".github/workflows/web.yml"]
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      ref:
+        description: "The git ref to build (default: the commit that triggered the run)"
+        type: string
+        default: ""
+      deploy:
+        type: boolean
+        default: false
 
 permissions:
   contents: read
-
-concurrency:
-  group: pages-${{ github.ref }}
-  cancel-in-progress: true
 
 jobs:
   build:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
       - uses: oven-sh/setup-bun@v2
-      - run: bun install --frozen-lockfile
+      - run: bun install
       - name: Build
         working-directory: packages/web
         run: bun run build
@@ -33,9 +38,13 @@ jobs:
           path: packages/web/dist
 
   deploy:
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    # A release (workflow_call with deploy) or a manual run on main.
+    if: inputs.deploy || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
     needs: build
     runs-on: ubuntu-24.04
+    concurrency:
+      group: pages
+      cancel-in-progress: false
     permissions:
       pages: write
       id-token: write

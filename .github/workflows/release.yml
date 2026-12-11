@@ -1,6 +1,7 @@
 # Releases with release-please. Conventional commits on main (feat:, fix:, feat!:) keep a "release" pull request up to
 # date (version bump in packages/cli/package.json + CHANGELOG). Merging that PR creates the v* tag and GitHub release,
-# and the jobs below then run CI, attach the binaries and install scripts, and publish @shvi/cli to npm.
+# and the jobs below then run CI, attach the binaries and install scripts, publish the npm packages (shvi and
+# @shvi/cli-<platform>-<arch>) and deploy shvi.lol.
 name: release
 
 on:
@@ -53,26 +54,47 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.release-please.outputs.tag_name }}
         run: gh release upload "$TAG" dist/* --clobber
+      - name: npm packages
+        run: bun packages/cli/scripts/npm-pack.ts dist dist-npm
+      - uses: actions/upload-artifact@v4
+        with:
+          name: npm-packages
+          path: dist-npm
+          retention-days: 7
 
+  # npm i -g shvi / bun add -g shvi: the platform packages first, then shvi, which depends on them. Needs the NPM_TOKEN
+  # secret (a token that can publish shvi and the @shvi scope). A version already on npm is skipped, so re-running is safe.
   npm:
-    needs: [release-please, ci]
+    needs: binaries
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
         with:
-          ref: ${{ needs.release-please.outputs.tag_name }}
+          name: npm-packages
+          path: dist-npm
       - uses: actions/setup-node@v4
         with:
           node-version: 22
           registry-url: https://registry.npmjs.org
-      - name: Publish @shvi/cli to npm
-        working-directory: packages/cli
+      - name: Publish to npm
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
-          version="$(jq -r .version package.json)"
-          if npm view "@shvi/cli@$version" version >/dev/null 2>&1; then
-            echo "@shvi/cli@$version is already on npm, skipping"
-          else
-            npm publish
-          fi
+          chmod +x dist-npm/cli-linux-*/bin/shvi dist-npm/cli-darwin-*/bin/shvi
+          for dir in dist-npm/cli-* dist-npm/shvi; do
+            name="$(jq -r .name "$dir/package.json")"; version="$(jq -r .version "$dir/package.json")"
+            if npm view "$name@$version" version >/dev/null 2>&1; then echo "$name@$version is already on npm, skipping"; continue; fi
+            (cd "$dir" && npm publish --access public --provenance)
+          done
+
+  # shvi.lol shows the released version and serves the install scripts, so it is deployed with each release.
+  web:
+    needs: [release-please, binaries]
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    uses: ./.github/workflows/web.yml
+    with:
+      ref: ${{ needs.release-please.outputs.tag_name }}
+      deploy: true

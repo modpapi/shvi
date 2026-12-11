@@ -1,6 +1,5 @@
 {
   "name": "@shvi/web",
-  "version": "0.1.0",
   "private": true,
   "type": "module",
   "description": "shvi.lol: the ScriptHook VI website, and the host of the install scripts",
