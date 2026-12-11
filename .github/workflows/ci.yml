@@ -27,7 +27,10 @@ jobs:
         run: bun test test/unit.test.ts test/cli.test.ts
       - name: Compiles to one binary
         working-directory: packages/cli
-        run: bun build src/cli.ts --compile --outfile ../../dist/shvi-check
+        shell: bash
+        run: |
+          mkdir -p ../../dist
+          bun build src/cli.ts --compile --outfile ../../dist/shvi-check
 
   e2e:
     name: e2e (every template -> build -> simulator -> zip)
