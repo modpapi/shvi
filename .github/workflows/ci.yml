@@ -1,5 +1,7 @@
 # Tests the CLI on Windows and Linux. The end-to-end job builds a mod from every template against the engine
-# SDK, taken from a checkout of modpapi/scripthook-vi (override with the SHVI_ENGINE_REF repository variable).
+# SDK, taken from a checkout of modpapi/scripthook-vi at a fixed release, so engine changes cannot break this CI
+# unannounced (override with the SHVI_ENGINE_REF repository variable). v0.2.0 is the last engine release with the
+# PS5 platform, which the templates still build for; scripthook-vi main moved it to scripthook-vi-ps5.
 name: ci
 
 on:
@@ -48,7 +50,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: modpapi/scripthook-vi
-          ref: ${{ vars.SHVI_ENGINE_REF || 'main' }}
+          ref: ${{ vars.SHVI_ENGINE_REF || 'v0.2.0' }}
           path: engine
       - name: Linux toolchain
         if: runner.os == 'Linux'
