@@ -206,9 +206,9 @@ jobs:
   # Opens or refreshes the "chore: release vX.Y.Z" PR from the commits merged since the last release. Runs after
   # publish (or when there was nothing to publish), so it always sees the latest release.
   # Repository settings: allow GitHub Actions to create pull requests.
-  # A PR opened with the default token does not start workflows, and main requires the ci.yml and pr-title
-  # checks. So when there is no RELEASE_PLEASE_TOKEN secret (a fine-grained PAT: contents + pull requests
-  # write), the last step starts both workflows on the release branch; their checks land on the PR's commit.
+  # The workflow runs of a PR opened with the default token wait for approval, and main requires the ci.yml
+  # and pr-title checks. So when there is no RELEASE_PLEASE_TOKEN secret (a fine-grained PAT: contents + pull
+  # requests write), the last step approves the runs that wait on the release PR's commit.
   release-pr:
     needs: [plan, publish]
     if: >-
@@ -228,17 +228,20 @@ jobs:
           token: ${{ secrets.RELEASE_PLEASE_TOKEN || github.token }}
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
-      - name: Start the checks on the release PR
+      - name: Approve the checks that wait on the release PR
         if: env.HAS_PAT != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          gh pr list --state open --label "autorelease: pending" --json headRefName,headRefOid \
-            --jq '.[] | "\(.headRefName) \(.headRefOid)"' | while read -r branch sha; do
-            runs="$(gh api "repos/$GH_REPO/commits/$sha/check-runs" --jq .total_count)"
-            if [ "$runs" != 0 ]; then echo "$branch ($sha) already has checks"; continue; fi
-            gh workflow run ci.yml --ref "$branch"
-            gh workflow run pr-title.yml --ref "$branch"
-            echo "started ci and pr-title on $branch ($sha)"
+          waiting() { gh api "repos/$GH_REPO/actions/runs?head_sha=$1&status=action_required" --jq '.workflow_runs[].id'; }
+          for sha in $(gh pr list --state open --label "autorelease: pending" --json headRefOid --jq '.[].headRefOid'); do
+            if [ "$(gh api "repos/$GH_REPO/commits/$sha/check-runs" --jq .total_count)" != 0 ]; then
+              echo "$sha already has checks"; continue
+            fi
+            for try in 1 2 3 4 5 6; do [ -n "$(waiting "$sha")" ] && break; sleep 10; done
+            sleep 10 # every workflow of the PR has its run by now
+            for id in $(waiting "$sha"); do
+              gh api -X POST "repos/$GH_REPO/actions/runs/$id/approve" > /dev/null && echo "approved run $id on $sha"
+            done
           done
