@@ -16,8 +16,8 @@ export const CLI_REPO: string = process.env.SHVI_CLI_REPO || "modpapi/shvi";
 // SHVI_INSTALL_METHOD; the install scripts put the binary in ~/.shvi/bin; `bun src/cli.ts` is a checkout.
 export function installMethod(): { method: string; update: string } {
   const env = process.env.SHVI_INSTALL_METHOD;
-  if (env === "npm") return { method: "npm", update: "npm i -g shvi@latest" };
-  if (env === "bun") return { method: "bun", update: "bun add -g shvi@latest" };
+  if (env === "npm") return { method: "npm", update: "npm i -g @shvi/cli@latest" };
+  if (env === "bun") return { method: "bun", update: "bun add -g @shvi/cli@latest" };
   if (/\.(ts|js)$/.test(process.argv[1] ?? "")) return { method: "source checkout", update: "git pull" };
   return process.platform === "win32"
     ? { method: "install script", update: "irm shvi.lol/install.ps1 | iex" }

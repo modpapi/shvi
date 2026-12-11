@@ -1,5 +1,5 @@
 // Lays out the npm packages from the release binaries in dist/ (built by the release workflow):
-//   dist-npm/shvi                    the package people install: `npm i -g shvi` / `bun add -g shvi` (a tiny launcher)
+//   dist-npm/shvi                    the package people install: `npm i -g @shvi/cli` / `bun add -g @shvi/cli` (a tiny launcher)
 //   dist-npm/cli-<platform>-<arch>   @shvi/cli-<platform>-<arch>, one compiled binary each, picked by os/cpu
 // Usage: bun packages/cli/scripts/npm-pack.ts [binDir] [outDir]   then `npm publish` each folder, platforms first.
 import { chmodSync, copyFileSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
@@ -34,8 +34,8 @@ for (const [os, cpu, file] of targets) {
   mkdirSync(join(dir, "bin"), { recursive: true });
   copyFileSync(src, join(dir, "bin", exe));
   if (os !== "win32") chmodSync(join(dir, "bin", exe), 0o755);
-  write(dir, { name, ...common, description: `The shvi binary for ${os}-${cpu}. Install shvi instead.`, os: [os], cpu: [cpu], files: ["bin"], preferUnplugged: true });
-  writeFileSync(join(dir, "README.md"), `# ${name}\n\nThe \`shvi\` binary for ${os}-${cpu}. Install [shvi](https://www.npmjs.com/package/shvi) instead.\n`);
+  write(dir, { name, ...common, description: `The shvi binary for ${os}-${cpu}. Install @shvi/cli instead.`, os: [os], cpu: [cpu], files: ["bin"], preferUnplugged: true });
+  writeFileSync(join(dir, "README.md"), `# ${name}\n\nThe \`shvi\` binary for ${os}-${cpu}. Install [@shvi/cli](https://www.npmjs.com/package/@shvi/cli) instead.\n`);
   optional[name] = version;
 }
 
@@ -45,10 +45,10 @@ copyFileSync(join(import.meta.dir, "../npm/shvi.js"), join(main, "bin", "shvi.js
 copyFileSync(join(root, "LICENSE"), join(main, "LICENSE"));
 writeFileSync(
   join(main, "README.md"),
-  `# shvi\n\nThe ScriptHook VI command line: install the GTA VI mod loader, then create, build, test, package and deploy mods for PC and PS5.\n\n\`\`\`sh\nnpm i -g shvi      # or: bun add -g shvi\nshvi doctor\nshvi new\n\`\`\`\n\n- Website: https://shvi.lol\n- Source: https://github.com/modpapi/shvi\n`,
+  `# @shvi/cli\n\nThe ScriptHook VI command line: install the GTA VI mod loader, then create, build, test, package and deploy mods for PC and PS5.\n\n\`\`\`sh\nnpm i -g @shvi/cli      # or: bun add -g @shvi/cli\nshvi doctor\nshvi new\n\`\`\`\n\n- Website: https://shvi.lol\n- Source: https://github.com/modpapi/shvi\n`,
 );
 write(main, {
-  name: "shvi",
+  name: "@shvi/cli",
   ...common,
   description: pkg.description,
   keywords: ["gta-vi", "gta6", "scripthook", "mods", "modding", "cli"],
