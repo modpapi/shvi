@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.1](https://github.com/modpapi/shvi/compare/v0.3.0...v0.3.1) (2026-12-11)
+
+
+### Fixes
+
+* **cli:** install engine 0.3.1 by default ([#7](https://github.com/modpapi/shvi/issues/7)) ([f00298a](https://github.com/modpapi/shvi/commit/f00298a317637f07ad271b89e46eecc4822daffb))
+
 ## [0.3.0](https://github.com/modpapi/shvi/compare/v0.2.0...v0.3.0) (2026-12-11)
 
 
