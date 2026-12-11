@@ -20,7 +20,7 @@
     "compile": "bun build src/cli.ts --compile --outfile dist/shvi"
   },
   "shvi": {
-    "sdk": "0.1.0",
+    "sdk": "0.3.1",
     "ps5": "0.1.0"
   },
   "engines": {
