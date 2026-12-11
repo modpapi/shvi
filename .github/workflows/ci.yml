@@ -1,0 +1,61 @@
+# Tests the CLI on Windows and Linux. The end-to-end job builds a mod from every template against the engine
+# SDK, taken from a checkout of modpapi/scripthook-vi (override with the SHVI_ENGINE_REF repository variable).
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  unit:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - name: Unit and CLI tests
+        working-directory: packages/cli
+        run: bun test test/unit.test.ts test/cli.test.ts
+      - name: Compiles to one binary
+        working-directory: packages/cli
+        run: bun build src/cli.ts --compile --outfile ../../dist/shvi-check
+
+  e2e:
+    name: e2e (every template -> build -> simulator -> zip)
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - uses: actions/checkout@v4
+        with:
+          repository: modpapi/scripthook-vi
+          ref: ${{ vars.SHVI_ENGINE_REF || 'main' }}
+          path: engine
+      - name: Linux toolchain
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update && sudo apt-get install -y clang-18 lld-18 unzip
+          echo "CC=clang-18" >> "$GITHUB_ENV"; echo "CXX=clang++-18" >> "$GITHUB_ENV"
+      - name: End to end
+        working-directory: packages/cli
+        env:
+          SHVI_E2E: "1"
+        run: |
+          export SHVI_E2E_SDK="$(cd ../../engine && (pwd -W 2>/dev/null || pwd))"
+          bun test test/e2e.test.ts

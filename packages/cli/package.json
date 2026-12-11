@@ -1,0 +1,24 @@
+{
+  "name": "@shvi/cli",
+  "version": "0.1.0",
+  "description": "ScriptHook VI command line: install the mod loader, create, build, test, package and deploy mods for PC and PS5, manage plugins",
+  "type": "module",
+  "private": true,
+  "license": "GPL-3.0-only",
+  "repository": "github:modpapi/shvi",
+  "bin": {
+    "shvi": "./src/cli.ts"
+  },
+  "scripts": {
+    "shvi": "bun src/cli.ts",
+    "test": "bun test test/unit.test.ts test/cli.test.ts",
+    "e2e": "SHVI_E2E=1 bun test test/e2e.test.ts",
+    "compile": "bun build src/cli.ts --compile --outfile dist/shvi"
+  },
+  "shvi": {
+    "sdk": "0.1.0"
+  },
+  "engines": {
+    "bun": ">=1.1.0"
+  }
+}

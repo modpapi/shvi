@@ -1,0 +1,49 @@
+# Publishes the shvi CLI binaries (Windows, Linux, macOS), the install scripts and SHA256SUMS.txt as a GitHub
+# release when a v* tag is pushed (the tag must match packages/cli/package.json).
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml
+
+  publish:
+    needs: ci
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - name: Version
+        id: v
+        run: |
+          version="$(jq -r .version packages/cli/package.json)"
+          if [ "${{ github.ref_type }}" = tag ] && [ "${{ github.ref_name }}" != "v$version" ]; then
+            echo "::error::tag ${{ github.ref_name }} != packages/cli/package.json $version" >&2; exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Binaries
+        run: |
+          mkdir -p dist
+          for t in windows-x64 linux-x64 darwin-x64 darwin-arm64; do
+            ext=""; [ "$t" = windows-x64 ] && ext=".exe"
+            bun build packages/cli/src/cli.ts --compile --minify --target="bun-$t" --outfile "dist/shvi-$t$ext"
+          done
+          cp install/install.sh install/install.ps1 dist/
+          (cd dist && sha256sum shvi-* install.* > SHA256SUMS.txt && cat SHA256SUMS.txt)
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: v${{ steps.v.outputs.version }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --clobber
+          else
+            gh release create "$TAG" dist/* --target "$GITHUB_SHA" --title "shvi $TAG" --generate-notes --latest
+          fi
