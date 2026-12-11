@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.0](https://github.com/modpapi/shvi/compare/v0.2.0...v0.3.0) (2026-12-11)
+
+
+### Features
+
+* **cli:** install and build PS5 from modpapi/scripthook-vi-ps5 ([#4](https://github.com/modpapi/shvi/issues/4)) ([c82c19a](https://github.com/modpapi/shvi/commit/c82c19af667f1091ca838e817c77494ab7a50514))
+
 ## [0.2.0](https://github.com/modpapi/shvi/compare/v0.1.0...v0.2.0) (2026-12-11)
 
 
