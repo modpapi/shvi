@@ -87,7 +87,7 @@ shvi test                  # run the mod offline in the simulator (no game neede
 shvi package               # dist/${m.id}-${m.version}-<target>.zip, ready to share
 \`\`\`
 
-Without the CLI (SHVI_SDK = an SDK folder):
+Without the CLI (SHVI_SDK = an SDK folder; PS5 builds also need the PS5 add-on in it: shvi sdk install --ps5):
 
 \`\`\`sh
 cmake -S . -B build/pc -A x64 && cmake --build build/pc --config Release                       # PC
@@ -461,10 +461,10 @@ function workflow(m: Manifest, repo: string): string {
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Install the shvi CLI, SDK and ps5-payload-sdk
+      - name: Install the shvi CLI, SDK with its PS5 add-on, and ps5-payload-sdk
         run: |
           curl -fsSL https://github.com/${repo}/releases/latest/download/install.sh | bash
-          "$HOME/.shvi/bin/shvi" sdk install ${m.sdk.version}
+          "$HOME/.shvi/bin/shvi" sdk install ${m.sdk.version} --ps5
           echo "$HOME/.shvi/bin" >> "$GITHUB_PATH"
           "$HOME/.shvi/bin/shvi" doctor --install-ps5-sdk
           echo "PS5_PAYLOAD_SDK=$HOME/.shvi/ps5-payload-sdk" >> "$GITHUB_ENV"

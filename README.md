@@ -33,12 +33,19 @@ bun run test
 bun run web            # the website at http://localhost:4321
 ```
 
-- [docs/CLI.md](docs/CLI.md): every command
+- [docs/CLI.md](docs/CLI.md): every command and option, environment variables, the PS5 workflow
 - [docs/PLUGINS.md](docs/PLUGINS.md): the `shvi-plugin.json` and `shvi-index.json` formats
 
-The engine, SDK and player packages the CLI installs come from the releases of
-[modpapi/scripthook-vi](https://github.com/modpapi/scripthook-vi) (`SHVI_REPO` points elsewhere). The engine version
-the CLI targets by default is `shvi.sdk` in `packages/cli/package.json`.
+Where the CLI downloads from:
+
+| What | Releases of | Default version (`packages/cli/package.json`) | Override |
+|---|---|---|---|
+| Engine SDK, PC player packages | [modpapi/scripthook-vi](https://github.com/modpapi/scripthook-vi) | `shvi.sdk` | `SHVI_REPO`, `SHVI_RELEASES_URL` |
+| PS5 player package, PS5 SDK add-on | [modpapi/scripthook-vi-ps5](https://github.com/modpapi/scripthook-vi-ps5) | `shvi.ps5` | `SHVI_PS5_REPO`, `SHVI_PS5_RELEASES_URL` |
+| The CLI | [modpapi/shvi](https://github.com/modpapi/shvi) | `version` | `SHVI_CLI_REPO` |
+
+The PS5 port has its own repository and version line. `shvi build --target ps5` unpacks its SDK add-on over the engine
+SDK when needed; `shvi sdk install --ps5` does it up front. See [docs/CLI.md](docs/CLI.md#where-things-come-from).
 
 ## Releasing
 

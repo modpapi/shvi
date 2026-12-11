@@ -4,9 +4,11 @@ import { basename, dirname, join, relative, sep } from "node:path";
 import type { Args } from "./args";
 import { type Project, type Target, findProject, isScriptLang } from "./project";
 import { buildScript, packageScript } from "./script_project";
+import { ensurePs5Addon } from "./ps5";
 import { requireSdk } from "./sdk";
 import { hasWsl, isWindows, requireCmake, run, toWslPath } from "./toolchain";
 import { CliError, c, log } from "./ui";
+import { PS5_VERSION } from "./version";
 import { makeZip, type ZipEntry } from "./zip";
 
 export type BuildTarget = Target | "sim";
@@ -15,6 +17,7 @@ interface Ctx {
   project: Project;
   sdk: string;
   config: string;
+  ps5Version?: string; // the PS5 SDK add-on release a ps5 build fetches when the SDK lacks it (--ps5-version)
 }
 
 async function context(a: Args): Promise<Ctx> {
@@ -25,7 +28,7 @@ async function context(a: Args): Promise<Ctx> {
     manifestPath: project.manifest.sdk.path,
     version: project.manifest.sdk.version,
   });
-  return { project, sdk, config: a.flag("debug") ? "Debug" : "Release" };
+  return { project, sdk, config: a.flag("debug") ? "Debug" : "Release", ps5Version: a.opt("ps5-version")?.replace(/^v/, "") };
 }
 
 // Which targets a command acts on: --target x[,y], or "all" / none = every target in shvi.json.
@@ -72,6 +75,8 @@ async function buildOne(ctx: Ctx, t: BuildTarget): Promise<void> {
     await run(cmake, ["-S", src, "-B", bdir, "-DSHVI_PLATFORM=sim", `-DSHVI_SDK_DIR=${ctx.sdk}`, `-DCMAKE_BUILD_TYPE=${ctx.config}`]);
     await run(cmake, ["--build", bdir, "--parallel"]);
   } else {
+    // Engine SDKs after v0.2.0 build PS5 with the add-on from modpapi/scripthook-vi-ps5: fetch it into the SDK first.
+    await ensurePs5Addon(ctx.sdk, { version: ctx.ps5Version ?? PS5_VERSION, engine: ctx.project.manifest.sdk.version });
     const toolchain = (sdk: string) => `${sdk}/sdk/cmake/toolchains/ps5.cmake`;
     if (isWindows) {
       // ps5-payload-sdk is a Linux toolchain: build through WSL on the same files.
