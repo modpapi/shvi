@@ -1,6 +1,6 @@
 {
   "name": "shvi",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "private": true,
   "description": "ScriptHook VI tooling: the shvi command line (@shvi/cli) and the shvi.lol website (@shvi/web)",
   "workspaces": [
