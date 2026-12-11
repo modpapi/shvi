@@ -6,7 +6,7 @@
 # section to CHANGELOG.md. Merging that PR is the release: this workflow then runs CI, builds the binaries and the
 # npm packages, and only then tags vX.Y.Z on the merge commit and publishes the GitHub release with every asset in
 # one step. So the "latest" release, which install.sh and install.ps1 download from, always has its binaries. After
-# that it publishes to npm (shvi and @shvi/cli-<platform>-<arch>) and deploys shvi.lol.
+# that it publishes to npm (@shvi/cli and @shvi/cli-<platform>-<arch>) and deploys shvi.lol.
 #
 # A push to main whose version is already released publishes nothing and only refreshes the release PR. Running the
 # workflow by hand on main publishes that version again: assets are replaced, npm versions that exist are skipped.
@@ -100,7 +100,7 @@ jobs:
             echo '```sh'
             echo "irm shvi.lol/install.ps1 | iex                    # Windows (PowerShell)"
             echo "curl -fsSL https://shvi.lol/install.sh | bash     # Linux, macOS"
-            echo "npm install -g shvi@$VERSION                         # or: bun add -g shvi@$VERSION"
+            echo "npm install -g @shvi/cli@$VERSION                         # or: bun add -g @shvi/cli@$VERSION"
             echo '```'
             echo
             echo "Installs ScriptHook VI [$sdk](https://github.com/modpapi/scripthook-vi/releases/tag/v$sdk) and"
@@ -163,8 +163,8 @@ jobs:
             gh pr edit "$pr" --remove-label "autorelease: pending" --add-label "autorelease: tagged"
           done
 
-  # npm i -g shvi / bun add -g shvi: the platform packages first, then shvi, which depends on them. Needs the NPM_TOKEN
-  # secret (a token that can publish shvi and the @shvi scope). A version already on npm is skipped, so re-running is safe.
+  # npm i -g @shvi/cli / bun add -g @shvi/cli: the platform packages first, then @shvi/cli, which depends on them. Needs the NPM_TOKEN
+  # secret (a token that can publish in the @shvi scope). A version already on npm is skipped, so re-running is safe.
   npm:
     needs: publish
     runs-on: ubuntu-24.04
@@ -205,9 +205,10 @@ jobs:
 
   # Opens or refreshes the "chore: release vX.Y.Z" PR from the commits merged since the last release. Runs after
   # publish (or when there was nothing to publish), so it always sees the latest release.
-  # Repository settings: allow GitHub Actions to create pull requests. With a RELEASE_PLEASE_TOKEN secret
-  # (fine-grained PAT: contents + pull requests write) the release PR also gets the ci.yml and pr-title checks, which
-  # PRs opened with the default token do not.
+  # Repository settings: allow GitHub Actions to create pull requests.
+  # A PR opened with the default token does not start workflows, and main requires the ci.yml and pr-title
+  # checks. So when there is no RELEASE_PLEASE_TOKEN secret (a fine-grained PAT: contents + pull requests
+  # write), the last step starts both workflows on the release branch; their checks land on the PR's commit.
   release-pr:
     needs: [plan, publish]
     if: >-
@@ -218,9 +219,26 @@ jobs:
       contents: write
       pull-requests: write
       issues: write
+      actions: write
+    env:
+      HAS_PAT: ${{ secrets.RELEASE_PLEASE_TOKEN != '' }}
     steps:
       - uses: googleapis/release-please-action@v4
         with:
           token: ${{ secrets.RELEASE_PLEASE_TOKEN || github.token }}
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
+      - name: Start the checks on the release PR
+        if: env.HAS_PAT != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh pr list --state open --label "autorelease: pending" --json headRefName,headRefOid \
+            --jq '.[] | "\(.headRefName) \(.headRefOid)"' | while read -r branch sha; do
+            runs="$(gh api "repos/$GH_REPO/commits/$sha/check-runs" --jq .total_count)"
+            if [ "$runs" != 0 ]; then echo "$branch ($sha) already has checks"; continue; fi
+            gh workflow run ci.yml --ref "$branch"
+            gh workflow run pr-title.yml --ref "$branch"
+            echo "started ci and pr-title on $branch ($sha)"
+          done

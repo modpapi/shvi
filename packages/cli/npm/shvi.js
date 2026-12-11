@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// The `shvi` command of the npm package. The CLI itself is a single compiled binary that npm (or bun) installs from the
+// The `shvi` command of the @shvi/cli npm package. The CLI itself is a single compiled binary that npm (or bun) installs from the
 // optional dependency matching this machine (@shvi/cli-<platform>-<arch>); this file only finds it and runs it, so
 // neither node nor bun is needed to run shvi itself. Works when started by node or by bun.
 "use strict";
@@ -17,7 +17,7 @@ try {
   const supported = ["win32-x64", "linux-x64", "darwin-x64", "darwin-arm64"];
   console.error(
     supported.includes(target)
-      ? `shvi: ${pkg} is missing. Reinstall without skipping optional dependencies:\n  npm i -g shvi   or   bun add -g shvi`
+      ? `shvi: ${pkg} is missing. Reinstall without skipping optional dependencies:\n  npm i -g @shvi/cli   or   bun add -g @shvi/cli`
       : `shvi: no build for ${target} yet (supported: ${supported.join(", ")}).`,
   );
   process.exit(1);

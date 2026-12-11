@@ -16,7 +16,7 @@ Lua, JavaScript or C#; and installs plugins from git repositories. Run it with n
 ```sh
 irm shvi.lol/install.ps1 | iex                    # Windows (PowerShell)
 curl -fsSL https://shvi.lol/install.sh | bash     # Linux, macOS
-npm install -g shvi                               # or: bun add -g shvi
+npm install -g @shvi/cli                               # or: bun add -g @shvi/cli
 ```
 
 The install scripts put the binary in `~/.shvi/bin` and download the SDK. The npm package installs the same binary
