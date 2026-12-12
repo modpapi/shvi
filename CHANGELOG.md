@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.6.0](https://github.com/modpapi/shvi/compare/v0.5.0...v0.6.0) (2026-12-12)
+
+
+### Features
+
+* **plugins:** check the engine is installed before adding a plugin ([#17](https://github.com/modpapi/shvi/issues/17)) ([a0c5d5c](https://github.com/modpapi/shvi/commit/a0c5d5c9f915155cb7b4b609d087d7d45e6b58d7))
+
 ## [0.5.0](https://github.com/modpapi/shvi/compare/v0.4.0...v0.5.0) (2026-12-12)
 
 
