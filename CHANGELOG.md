@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.5.0](https://github.com/modpapi/shvi/compare/v0.4.0...v0.5.0) (2026-12-12)
+
+
+### Features
+
+* **plugins:** .shvi packages from GitHub releases ([#15](https://github.com/modpapi/shvi/issues/15)) ([e98dda3](https://github.com/modpapi/shvi/commit/e98dda3e0fa429ac399a5be8b8889d58a34742c8))
+* **plugins:** install plugin files from GitHub releases, and kerosene by name ([#13](https://github.com/modpapi/shvi/issues/13)) ([0bf4088](https://github.com/modpapi/shvi/commit/0bf4088b226f8e1bec06aaa4df563e2657668c3d))
+
 ## [0.4.0](https://github.com/modpapi/shvi/compare/v0.3.1...v0.4.0) (2026-12-11)
 
 
