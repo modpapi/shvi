@@ -256,6 +256,10 @@ export function removeFiles(shvi: string, id: string): Installed {
   return rec;
 }
 
+// A plugin's files for a message: all of them when few, else the count and the top-level ones.
+export const fileSummary = (files: string[]) =>
+  files.length > 6 ? `${files.length} files (${files.filter((x) => !x.slice(x.indexOf("/") + 1).includes("/")).join(", ")} ...)` : files.join(", ");
+
 // ---- release assets
 // The GitHub repository of a source: the manifest's "release.repo", else the source URL's owner/name.
 export function githubRepo(source: string, m: PluginManifest): string | null {
@@ -420,7 +424,7 @@ async function addOne(a: Args, shvi: string, source: string, ref?: string): Prom
   }
   checkEngine(m, readReceipt(shvi)?.version, a.flag("force"));
   const rec = installFiles(shvi, f.dir, m, f, r, await fetchAssets(m, f, "pc", tag), tag);
-  log.ok(`installed ${rec.name} ${rec.version}: ${rec.files.length > 6 ? `${rec.files.length} files (${rec.files.filter((x) => !x.slice(x.indexOf("/") + 1).includes("/")).join(", ")} ...)` : rec.files.join(", ")}`);
+  log.ok(`installed ${rec.name} ${rec.version}: ${fileSummary(rec.files)}`);
   await ensureFullTable(a, shvi, m);
 }
 
@@ -469,7 +473,7 @@ export async function cmdPlugin(a: Args): Promise<void> {
     if (!rest[0]) throw new CliError("shvi plugin remove <id>");
     if (!a.flag("yes") && !(await confirm(`Remove ${rest[0]}?`, true))) return void log.warn("cancelled");
     const rec = removeFiles(t.shvi, rest[0]);
-    return void log.ok(`removed ${rec.id}: ${rec.files.join(", ")}`);
+    return void log.ok(`removed ${rec.id}: ${fileSummary(rec.files)}`);
   }
   if (sub === "update" || sub === "upgrade") {
     const l = readInstalled(t.shvi).filter((p) => !rest[0] || p.id === rest[0]);
