@@ -14,7 +14,7 @@
 // Repositories without a package still work the old way: a shvi-plugin.json at the root that names files committed
 // to the repository (docs/PLUGINS.md). An index repository carries shvi-index.json:
 //   { "schema": 1, "plugins": [ { "id", "name", "description", "repo", "ref"? } ] }
-// and a few plugins are known without one (BUILTIN_INDEX).
+// shvi knows no plugins of its own: an id resolves only through the sources the user added.
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, rmdirSync, statSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { basename, dirname, isAbsolute, join, normalize, relative, resolve, sep } from "node:path";
@@ -355,19 +355,8 @@ export interface IndexEntry {
   index: string;
 }
 
-// Plugins shvi knows without a source: `shvi plugin add kerosene`.
-export const BUILTIN_INDEX: IndexEntry[] = [
-  {
-    id: "kerosene",
-    name: "Kerosene",
-    description: "story-mode menu: player, weapons, vehicles, world, teleports (PC and PS5)",
-    repo: "modpapi/Kerosene-shvi",
-    index: "built-in",
-  },
-];
-
 export async function readIndexes(): Promise<IndexEntry[]> {
-  const out: IndexEntry[] = [...BUILTIN_INDEX];
+  const out: IndexEntry[] = [];
   for (const s of readSources()) {
     try {
       const f = await fetchSource(s);
@@ -394,7 +383,7 @@ export async function resolvePlugin(a: Args, what: string, ref?: string): Promis
   if (!isUrl(what) && !existsSync(what) && !parseRepo(what)) {
     const hits = (await readIndexes()).filter((e) => e.id === what);
     if (!hits.length) throw new CliError(`"${what}" is not a .shvi file, a GitHub repository (owner/name), a git URL, a folder or a plugin in your sources (shvi plugin search)`);
-    const hit = hits[hits.length - 1]; // a source's entry wins over a built-in one
+    const hit = hits[0]; // the first source that lists it
     source = hit.repo;
     r = r ?? hit.ref;
   }
