@@ -8,7 +8,9 @@ import { FEATURES, findFeature, installFullTable, isOn, nativeTableIsFull, resto
 import { LAYERS, resolveTarget } from "../src/layers";
 import { type Manifest, validateManifest } from "../src/project";
 import { render } from "../src/templates";
-import { BUILTIN_INDEX, PLUGIN_MANIFEST, checkEngine, collectFiles, fetchAssets, fetchSource, installFiles, readInstalled, readPluginManifest, removeFiles, validatePlugin, versionAtLeast } from "../src/cmd_plugin";
+import { BUILTIN_INDEX, PLUGIN_MANIFEST, checkEngine, fetchSource, installFiles, installPackage, readInstalled, readPluginManifest, removeFiles, validatePlugin, versionAtLeast } from "../src/cmd_plugin";
+import { downloadPackage, getRelease, parseRepo } from "../src/github_release";
+import { buildPackage, checkPath, packageMode, platformFiles, readPackage, validatePackageManifest } from "../src/shvi_package";
 import { ScriptedKeys, checklist, clip, input, menu, parseKeys } from "../src/tui";
 import { PS5_VERSION } from "../src/version";
 import { makeZip, readZip } from "../src/zip";
@@ -311,8 +313,12 @@ describe("plugins from repositories", () => {
     expect(() => installFiles(join(tmp, "p2"), f.dir, readPluginManifest(f.dir), f)).toThrow(/is not in the repository/);
   });
 
-  // Kerosene's shape: the plugin and its data folder in one zip per platform, attached to the plugin's GitHub release.
-  const released = {
+});
+
+// .shvi packages: Kerosene's shape (a plugin and its data folder, for the PC layers and the PS5).
+describe(".shvi packages", () => {
+  const meta = {
+    format: "shvi-package",
     schema: 1,
     id: "big_menu",
     name: "Big Menu",
@@ -320,107 +326,210 @@ describe("plugins from repositories", () => {
     kind: "native",
     platforms: ["pc", "ps5"],
     requires: { shvi: ">=0.4.0", natives: "full" },
-    files: [
-      { asset: "big_menu-{version}-pc.zip", from: "plugins/", to: "plugins/", platform: "pc" },
-      { asset: "big_menu-{version}-ps5.zip", from: "mods/", to: "mods/", platform: "ps5" },
-    ],
-  };
-  const pcZip = () => makeZip([
-    { name: "plugins/BigMenu.asi", data: enc("asi") },
-    { name: "plugins/BigMenu/peds.txt", data: enc("peds") },
-    { name: "plugins/BigMenu/themes/dark.ini", data: enc("dark") },
-    { name: "README.txt", data: enc("not installed") },
-  ]);
-  const ps5Zip = () => makeZip([{ name: "mods/BigMenu.elf", data: enc("elf") }, { name: "mods/BigMenu/peds.txt", data: enc("peds") }]);
+  } as const;
+  const files = () =>
+    new Map<string, Uint8Array>([
+      ["pc/plugins/BigMenu.asi", enc("asi")],
+      ["pc/plugins/BigMenu/peds.txt", enc("peds")],
+      ["pc/plugins/BigMenu/themes/dark.ini", enc("dark")],
+      ["ps5/mods/BigMenu.elf", enc("elf")],
+      ["ps5/mods/BigMenu/peds.txt", enc("peds")],
+    ]);
+  const sha = (b: Uint8Array) => new Bun.CryptoHasher("sha256").update(b).digest("hex");
+  // A package written by hand, to make the broken ones an attacker could.
+  const rawPackage = (manifest: unknown, entries: { name: string; data: Uint8Array }[]) =>
+    makeZip([{ name: "shvi-package.json", data: enc(JSON.stringify(manifest)) }, ...entries]);
+  const goodManifest = () => readPackage(buildPackage(meta, files())).manifest;
 
-  test("validation of release assets, folders and requirements", () => {
-    expect(validatePlugin(released).id).toBe("big_menu");
-    expect(() => validatePlugin({ ...released, files: [{ to: "plugins/x.asi" }] })).toThrow(/"from" is required/);
-    expect(() => validatePlugin({ ...released, files: [{ asset: "../x.zip", to: "plugins/" }] })).toThrow(/file name of the release/);
-    expect(() => validatePlugin({ ...released, files: [{ from: "data/", to: "plugins/x" }] })).toThrow(/must end in "\/"/);
-    expect(() => validatePlugin({ ...released, requires: { natives: "most" } })).toThrow(/requires.natives/);
-    expect(() => validatePlugin({ ...released, requires: { shvi: "0.4" } })).toThrow(/requires.shvi/);
-    expect(() => validatePlugin({ ...released, release: { repo: "not a repo" } })).toThrow(/release.repo/);
+  test("build, read and the platform mode", () => {
+    const p = readPackage(buildPackage(meta, files()));
+    expect(p.manifest.files).toHaveLength(5);
+    expect([...platformFiles(p, "pc").keys()].sort()).toEqual(["plugins/BigMenu.asi", "plugins/BigMenu/peds.txt", "plugins/BigMenu/themes/dark.ini"]);
+    expect([...platformFiles(p, "ps5").keys()].sort()).toEqual(["mods/BigMenu.elf", "mods/BigMenu/peds.txt"]);
+    expect(packageMode(p.manifest)).toBe("PC (every PC layer) and PS5");
+    expect(packageMode({ platforms: ["pc"], layers: ["larp"] })).toBe("PC only (larp)");
+    expect(packageMode({ platforms: ["ps5"] })).toBe("PS5 only");
+    const pcOnly = readPackage(buildPackage({ ...meta, platforms: ["pc"] }, new Map([["pc/plugins/x.asi", enc("x")]])));
+    expect(pcOnly.manifest.platforms).toEqual(["pc"]);
   });
 
-  test("files from a release zip, a folder in the repository, and clean removal", async () => {
-    const repo = join(tmp, "released-repo");
-    put(repo, PLUGIN_MANIFEST, JSON.stringify({ ...released, files: [...released.files, { from: "extra/", to: "plugins/BigMenu/extra/" }] }));
-    put(repo, "extra/a.txt", "a");
-    put(repo, "extra/sub/b.txt", "b");
-    mkdirSync(join(repo, "dist"), { recursive: true });
-    writeFileSync(join(repo, "dist", "big_menu-0.3.0-alpha-pc.zip"), pcZip()); // a local build, before it is released
-    writeFileSync(join(repo, "dist", "big_menu-0.3.0-alpha-ps5.zip"), ps5Zip());
-    const f = await fetchSource(repo);
-    const m = readPluginManifest(f.dir);
-    const pc = collectFiles(m, f.dir, "pc", await fetchAssets(m, f, "pc"));
-    expect([...pc.keys()].sort()).toEqual([
-      "plugins/BigMenu.asi", "plugins/BigMenu/extra/a.txt", "plugins/BigMenu/extra/sub/b.txt", "plugins/BigMenu/peds.txt", "plugins/BigMenu/themes/dark.ini",
-    ]);
-    expect([...collectFiles(m, f.dir, "ps5", await fetchAssets(m, f, "ps5")).keys()].sort()).toEqual(["mods/BigMenu.elf", "mods/BigMenu/peds.txt"]);
+  test("paths a package may not write", () => {
+    for (const [platform, path] of [
+      ["pc", "../evil.dll"], ["pc", "plugins/../../evil.dll"], ["pc", "/etc/x"], ["pc", "plugins\\x.asi"], ["pc", "C:/x.asi"],
+      ["pc", "natives/1794606036.json"], ["pc", "ScriptHookVI.dll"], ["pc", "install.json"], ["pc", "plugins/shvi_lua.asi"],
+      ["pc", "plugins/run.exe"], ["pc", "plugins/x.bat"], ["pc", "plugins/CON"], ["pc", "plugins/nul.txt"], ["pc", "plugins/x."],
+      ["pc", "mods/x.elf"], ["ps5", "plugins/x.asi"], ["ps5", "mods/../x"], ["pc", "plugins/x\u0000.asi"], ["pc", "x.asi"],
+    ] as const)
+      expect(checkPath(platform, path)).not.toBeNull();
+    for (const [platform, path] of [["pc", "plugins/Kerosene.asi"], ["pc", "plugins/Kerosene/themes/dark.ini"], ["pc", "scripts/hello.lua"], ["pc", "scripts/a.js"], ["ps5", "mods/Kerosene.elf"]] as const)
+      expect(checkPath(platform, path)).toBeNull();
+  });
 
-    const shvi = join(tmp, "rshvi", "shvi");
+  test("manifest checks", () => {
+    expect(() => validatePackageManifest({ ...goodManifest(), extra: 1 })).toThrow(/unknown field/);
+    expect(() => validatePackageManifest({ ...goodManifest(), format: "zip" })).toThrow(/format/);
+    expect(() => validatePackageManifest({ ...goodManifest(), schema: 2 })).toThrow(/schema/);
+    expect(() => validatePackageManifest({ ...goodManifest(), platforms: ["pc", "pc"] })).toThrow(/platforms/);
+    expect(() => validatePackageManifest({ ...goodManifest(), platforms: ["xbox"] })).toThrow(/platforms/);
+    expect(() => validatePackageManifest({ ...goodManifest(), platforms: ["pc"] })).toThrow(/not in "platforms"/);
+    expect(() => validatePackageManifest({ ...goodManifest(), kind: "lua" })).toThrow(/PC only/);
+    expect(() => validatePackageManifest({ ...goodManifest(), layers: ["ps5"] })).toThrow(/layers/);
+    expect(() => validatePackageManifest({ ...goodManifest(), name: "\u001b[2Jhi" })).toThrow(/name/);
+    expect(() => validatePackageManifest({ ...goodManifest(), homepage: "javascript:alert(1)" })).toThrow(/homepage/);
+    const m = goodManifest();
+    expect(() => validatePackageManifest({ ...m, files: [...m.files, { ...m.files[0], path: m.files[0].path.replace("BigMenu", "BIGMENU") }] })).toThrow(/twice/);
+    expect(() => validatePackageManifest({ ...m, files: [{ ...m.files[0], size: -1 }] })).toThrow(/size/);
+    expect(() => validatePackageManifest({ ...m, files: [{ ...m.files[0], sha256: "abc" }] })).toThrow(/sha256/);
+  });
+
+  test("altered, extra, missing and hostile archive contents are refused", () => {
+    const m = goodManifest();
+    const entries = [...files()].map(([name, data]) => ({ name, data }));
+    expect(readPackage(rawPackage(m, entries)).manifest.id).toBe("big_menu");
+    // a file changed after packing
+    expect(() => readPackage(rawPackage(m, entries.map((e) => (e.name === "pc/plugins/BigMenu.asi" ? { ...e, data: enc("evi") } : e))))).toThrow(/SHA-256/);
+    // a file the manifest doesn't list (could be anything)
+    expect(() => readPackage(rawPackage(m, [...entries, { name: "pc/plugins/extra.asi", data: enc("x") }]))).toThrow(/not in its manifest/);
+    expect(() => readPackage(rawPackage(m, [...entries, { name: "../evil.dll", data: enc("x") }]))).toThrow(/not in its manifest/);
+    // a listed file missing
+    expect(() => readPackage(rawPackage(m, entries.slice(1)))).toThrow(/not in the package/);
+    // a size that doesn't match
+    expect(() => readPackage(rawPackage({ ...m, files: m.files.map((f) => ({ ...f, size: f.size + 1 })) }, entries))).toThrow(/bytes, the manifest says/);
+    // the same name twice
+    expect(() => readPackage(rawPackage(m, [...entries, entries[0]]))).toThrow(/twice/);
+    // no manifest, not a zip, bad JSON
+    expect(() => readPackage(makeZip(entries))).toThrow(/not a .shvi package/);
+    expect(() => readPackage(enc("not a zip at all"))).toThrow(/not a .shvi package/);
+    expect(() => readPackage(makeZip([{ name: "shvi-package.json", data: enc("{") }]))).toThrow(/not valid JSON/);
+  });
+
+  test("zip bombs, symlinks and encrypted entries are refused", () => {
+    const zeros = new Uint8Array(4 * 1024 * 1024); // packs to a few KB: far past the allowed ratio
+    const m = { ...goodManifest(), platforms: ["pc"], files: [{ platform: "pc", path: "plugins/big.asi", size: zeros.length, sha256: sha(zeros) }] };
+    expect(() => readPackage(rawPackage(m, [{ name: "pc/plugins/big.asi", data: zeros }]))).toThrow(/zip bomb/);
+    const flip = (z: Uint8Array, at: (dv: DataView, p: number) => void) => {
+      const dv = new DataView(z.buffer, z.byteOffset, z.byteLength);
+      for (let p = 0; p < z.length - 4; p++) if (dv.getUint32(p, true) === 0x02014b50) at(dv, p);
+      return z;
+    };
+    const ok = buildPackage(meta, files());
+    expect(() => readPackage(flip(ok.slice(), (dv, p) => dv.setUint16(p + 8, dv.getUint16(p + 8, true) | 1, true)))).toThrow(/encrypted/);
+    expect(() => readPackage(flip(ok.slice(), (dv, p) => { dv.setUint16(p + 4, 0x0314, true); dv.setUint32(p + 38, 0o120777 << 16, true); }))).toThrow(/symbolic links/);
+  });
+
+  test("install, conflicts, update and clean removal", () => {
+    const shvi = join(tmp, "pkgshvi", "shvi");
     mkdirSync(join(shvi, "plugins"), { recursive: true });
-    const rec = installFiles(shvi, f.dir, m, f, undefined, await fetchAssets(m, f, "pc"));
-    expect(rec.files).toHaveLength(5);
+    const p = readPackage(buildPackage(meta, files()));
+    put(shvi, "plugins/BigMenu.asi", "someone else's"); // not installed by shvi
+    expect(() => installPackage(shvi, p, "someone/big-menu")).toThrow(/would overwrite files it didn't install/);
+    expect(readFileSync(join(shvi, "plugins", "BigMenu.asi"), "utf8")).toBe("someone else's"); // nothing written
+    expect(existsSync(join(shvi, "plugins", "BigMenu"))).toBe(false);
+    const rec = installPackage(shvi, p, "someone/big-menu", { release: "v0.3.0", asset: "big_menu-0.3.0.shvi", force: true });
+    expect(rec.files).toHaveLength(3);
+    expect(rec.package?.sha256).toBe(p.sha256);
     expect(readFileSync(join(shvi, "plugins", "BigMenu", "themes", "dark.ini"), "utf8")).toBe("dark");
-    put(shvi, "plugins/BigMenu/settings.ini", "mine"); // written by the plugin: kept
+    expect(readdirSync(join(shvi, "plugins")).some((n) => n.endsWith(".shvi-new"))).toBe(false);
+    // another plugin can't take its files
+    const thief = readPackage(buildPackage({ ...meta, id: "thief", platforms: ["pc"] }, new Map([["pc/plugins/BigMenu.asi", enc("x")]])));
+    expect(() => installPackage(shvi, thief, "x/y")).toThrow(/big_menu's/);
+    // a new version without themes/: the old file goes, settings the plugin wrote stay
+    put(shvi, "plugins/BigMenu/settings.ini", "mine");
+    const v2 = new Map(files());
+    v2.delete("pc/plugins/BigMenu/themes/dark.ini");
+    installPackage(shvi, readPackage(buildPackage({ ...meta, version: "0.4.0" }, v2)), "someone/big-menu", { release: "v0.4.0" });
+    expect(existsSync(join(shvi, "plugins", "BigMenu", "themes"))).toBe(false);
+    expect(readInstalled(shvi).find((x) => x.id === "big_menu")?.version).toBe("0.4.0");
     removeFiles(shvi, "big_menu");
     expect(existsSync(join(shvi, "plugins", "BigMenu.asi"))).toBe(false);
-    expect(existsSync(join(shvi, "plugins", "BigMenu", "themes"))).toBe(false);
     expect(readFileSync(join(shvi, "plugins", "BigMenu", "settings.ini"), "utf8")).toBe("mine");
-    expect(existsSync(join(shvi, "plugins"))).toBe(true);
+    // a PS5-only package is refused on a PC install
+    const ps5 = readPackage(buildPackage({ ...meta, platforms: ["ps5"] }, new Map([["ps5/mods/x.elf", enc("e")]])));
+    expect(() => installPackage(shvi, ps5, "x/y")).toThrow(/PS5 package/);
   });
 
-  test("assets downloaded from the release and checked against SHA256SUMS.txt", async () => {
-    const zip = pcZip();
-    const sha = new Bun.CryptoHasher("sha256").update(zip).digest("hex");
-    let sums = `${sha}  big_menu-0.3.0-alpha-pc.zip\n`;
+  test("from a GitHub release: picked, downloaded, checked", async () => {
+    const good = buildPackage(meta, files());
+    let body = good;
+    let digest = `sha256:${sha(good)}`;
+    let sums = `${sha(good)}  big_menu-0.3.0-alpha.shvi\n`;
     const server = Bun.serve({
       port: 0,
       fetch(req) {
-        const p = new URL(req.url).pathname;
-        if (p === "/v0.3.0-alpha/big_menu-0.3.0-alpha-pc.zip") return new Response(zip);
-        if (p === "/v0.3.0-alpha/SHA256SUMS.txt") return new Response(sums);
+        const u = new URL(req.url);
+        const base = `http://127.0.0.1:${server.port}`;
+        if (u.pathname === "/repos/someone/big-menu/releases/latest")
+          return Response.json({
+            tag_name: "v0.3.0",
+            assets: [
+              { name: "big_menu-0.3.0-alpha.shvi", size: body.length, browser_download_url: `${base}/dl/pkg`, digest },
+              { name: "SHA256SUMS.txt", size: sums.length, browser_download_url: `${base}/dl/sums` },
+            ],
+          });
+        if (u.pathname === "/dl/pkg") return new Response(body);
+        if (u.pathname === "/dl/sums") return new Response(sums);
         return new Response("no", { status: 404 });
       },
     });
-    process.env.SHVI_PLUGIN_RELEASES_URL = `http://127.0.0.1:${server.port}`;
+    process.env.SHVI_GITHUB_API = `http://127.0.0.1:${server.port}`;
     try {
-      const m = validatePlugin(released);
-      const f = { dir: join(tmp, "nowhere"), commit: "abc", source: "https://github.com/someone/big-menu.git" };
-      const assets = await fetchAssets(m, f, "pc", "v0.3.0-alpha");
-      expect(collectFiles(m, f.dir, "pc", assets).get("plugins/BigMenu.asi")).toEqual(enc("asi"));
-      sums = `${"0".repeat(64)}  big_menu-0.3.0-alpha-pc.zip\n`;
-      await expect(fetchAssets(m, f, "pc", "v0.3.0-alpha")).rejects.toThrow(/SHA-256 does not match/);
-      await expect(fetchAssets(m, { ...f, source: "https://example.com/x.git" }, "pc", "v1")).rejects.toThrow(/not a GitHub repository/);
+      const rel = await getRelease("someone/big-menu");
+      expect(rel.tag).toBe("v0.3.0");
+      const { bytes } = await downloadPackage(rel);
+      expect(readPackage(bytes).manifest.id).toBe("big_menu");
+      // altered in transit: GitHub's digest catches it
+      body = good.slice();
+      body[body.length - 30] ^= 1;
+      await expect(downloadPackage(await getRelease("someone/big-menu"))).rejects.toThrow(/digest GitHub lists/);
+      // no digest: SHA256SUMS.txt catches it
+      digest = "";
+      await expect(downloadPackage(await getRelease("someone/big-menu"))).rejects.toThrow(/SHA256SUMS/);
+      await expect(getRelease("someone/nothing")).rejects.toThrow(/no release/);
     } finally {
-      delete process.env.SHVI_PLUGIN_RELEASES_URL;
+      delete process.env.SHVI_GITHUB_API;
       server.stop(true);
     }
+    void sums;
   });
 
-  test("engine version and the built-in index", () => {
-    expect(versionAtLeast("0.4.0", "0.4.0")).toBe(true);
+  test("repository names, engine version, built-in index", () => {
+    expect(parseRepo("modpapi/Kerosene-shvi")).toBe("modpapi/Kerosene-shvi");
+    expect(parseRepo("https://github.com/modpapi/Kerosene-shvi.git")).toBe("modpapi/Kerosene-shvi");
+    expect(parseRepo("github:a/b")).toBe("a/b");
+    for (const bad of ["a/../b", "a/b/c", "http://github.com/a/b", "https://evil.com/a/b", "a b/c", "-/.."]) expect(parseRepo(bad)).toBeNull();
     expect(versionAtLeast("0.10.0", "0.4.1")).toBe(true);
     expect(versionAtLeast("0.3.9", "0.4.0")).toBe(false);
-    const m = validatePlugin(released);
-    expect(() => checkEngine(m, "0.3.0", false)).toThrow(/needs ScriptHook VI 0.4.0/);
-    expect(() => checkEngine(m, "0.3.0", true)).not.toThrow();
-    expect(() => checkEngine(m, undefined, false)).not.toThrow();
-    expect(BUILTIN_INDEX.find((e) => e.id === "kerosene")?.repo).toBe("https://github.com/modpapi/Kerosene-shvi");
+    expect(() => checkEngine(goodManifest(), "0.3.0", false)).toThrow(/needs ScriptHook VI 0.4.0/);
+    expect(() => checkEngine(goodManifest(), "0.3.0", true)).not.toThrow();
+    expect(BUILTIN_INDEX.find((e) => e.id === "kerosene")?.repo).toBe("modpapi/Kerosene-shvi");
   });
 
-  test("shvi plugin add installs the full native table a plugin needs", async () => {
-    const repo = join(tmp, "released-repo");
-    const shvi = join(tmp, "fshvi", "shvi");
-    put(shvi, "natives/1794606036.json", '{"default":true}');
-    const r = await shvi_(tmp, "plugin", "add", repo, "--shvi", shvi, "--from", fixturePrefix(), "--yes");
+  test("shvi plugin pack, then add from the file with the full native table", async () => {
+    const dir = join(tmp, "packdir");
+    put(dir, "shvi-package.json", JSON.stringify(meta));
+    for (const [name, data] of files()) put(dir, name, new TextDecoder().decode(data));
+    let r = await shvi_(dir, "plugin", "pack", dir, "--out", join(tmp, "big.shvi"));
+    expect(r.code).toBe(0);
+    expect(r.out).toContain("PC (every PC layer) and PS5");
+    const shviDir = join(tmp, "fshvi", "shvi");
+    put(shviDir, "natives/1794606036.json", '{"default":true}');
+    r = await shvi_(tmp, "plugin", "info", join(tmp, "big.shvi"));
+    expect(r.code).toBe(0);
+    expect(r.out).toContain("on the PS5: mods/BigMenu.elf");
+    r = await shvi_(tmp, "plugin", "add", join(tmp, "big.shvi"), "--shvi", shviDir, "--from", fixturePrefix(), "--yes");
     expect(r.code).toBe(0);
     expect(r.out).toContain("full native table installed");
-    expect(readFileSync(join(shvi, "natives", "1794606036.json"), "utf8")).toBe('{"full":true}');
-    expect(nativeTableIsFull(shvi)).toBe(true);
-    expect(existsSync(join(shvi, "plugins", "BigMenu.asi"))).toBe(true);
+    expect(nativeTableIsFull(shviDir)).toBe(true);
+    expect(existsSync(join(shviDir, "plugins", "BigMenu.asi"))).toBe(true);
+    expect(readInstalled(shviDir)[0].package?.sha256).toHaveLength(64);
+    // a PS5-only package says what it is for
+    const ps5Dir = join(tmp, "packps5");
+    put(ps5Dir, "shvi-package.json", JSON.stringify({ ...meta, id: "only_ps5", platforms: ["ps5"] }));
+    put(ps5Dir, "ps5/mods/x.elf", "elf");
+    await shvi_(ps5Dir, "plugin", "pack", ps5Dir, "--out", join(tmp, "ps5.shvi"));
+    r = await shvi_(tmp, "plugin", "add", join(tmp, "ps5.shvi"), "--shvi", shviDir, "--yes");
+    expect(r.code).not.toBe(0);
+    expect(r.out).toContain("is for PS5 only");
   }, 30000);
 });
 const shvi_ = (cwd: string, ...args: string[]) => shvi(cwd, ...args);

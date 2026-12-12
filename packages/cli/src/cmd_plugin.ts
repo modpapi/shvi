@@ -1,30 +1,47 @@
-// shvi plugin: install plugins and scripts other people publish in git repositories.
+// shvi plugin: install plugins other people publish.
 //
-//   shvi plugin add <git url | folder | id> [--ref <tag|branch>] [--shvi <dir>]
-//   shvi plugin list | info <source> | update [id] | remove <id>
-//   shvi plugin source add <git url of an index> | list | remove <url>      custom plugin lists
+//   shvi plugin add <owner/repo | github url | file.shvi | git url | folder | id> [--ref <tag>] [--asset <name>]
+//                   [--platform pc|ps5] [--host <ps5 ip>] [--shvi <dir>] [--force] [--yes]
+//   shvi plugin info <source> | list | update [id] | remove <id>
+//   shvi plugin pack <folder> [--out <file.shvi>]                       make a .shvi package
+//   shvi plugin source add <git url of an index> | list | remove <url>  custom plugin lists
 //   shvi plugin search [text]
 //
-// A plugin repository carries shvi-plugin.json (docs/PLUGINS.md):
-//   { "schema": 1, "id": "my_trainer", "name": "My Trainer", "version": "1.0.0", "kind": "native",
-//     "platforms": ["pc", "ps5"], "files": [ { "from": "dist/my_trainer.asi", "to": "plugins/my_trainer.asi", "platform": "pc" } ] }
-// A file can also come from the repository's GitHub release ("asset": a zip or a file of the release), and a path that
-// ends in "/" is a folder. An index repository carries shvi-index.json:
+// The main way is a .shvi package (src/shvi_package.ts, docs/PACKAGES.md): one file in the repository's GitHub
+// release, whose manifest says whether it is for the PC layers, the PS5 or both, and names every file with its size and
+// SHA-256. shvi downloads it, checks all of it, shows what it installs and where, and writes only those files.
+//
+// Repositories without a package still work the old way: a shvi-plugin.json at the root that names files committed
+// to the repository (docs/PLUGINS.md). An index repository carries shvi-index.json:
 //   { "schema": 1, "plugins": [ { "id", "name", "description", "repo", "ref"? } ] }
 // and a few plugins are known without one (BUILTIN_INDEX).
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, rmdirSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, rmdirSync, statSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
-import { dirname, isAbsolute, join, normalize, relative, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, normalize, relative, resolve, sep } from "node:path";
 import type { Args } from "./args";
 import { ftpUpload } from "./cmd_deploy";
 import { pickInstall } from "./cmd_install";
 import { findFullTable, readReceipt } from "./engine";
 import { installFullTable, nativeTableIsFull } from "./features";
-import { SHVI_HOME, fetchReleaseAsset } from "./sdk";
+import { downloadPackage, getRelease, packageAssets, parseRepo } from "./github_release";
+import type { LayerId } from "./layers";
+import { SHVI_HOME } from "./sdk";
+import {
+  LIMITS,
+  PACKAGE_EXT,
+  PACKAGE_MANIFEST,
+  type PackageManifest,
+  type PackagePlatform,
+  type ShviPackage,
+  buildPackage,
+  checkPath,
+  packageMode,
+  platformFiles,
+  readPackage,
+} from "./shvi_package";
 import { run } from "./toolchain";
 import { CliError, c, confirm, log, select } from "./ui";
 import { SDK_VERSION } from "./version";
-import { readZip } from "./zip";
 
 export const PLUGIN_MANIFEST = "shvi-plugin.json";
 export const INDEX_MANIFEST = "shvi-index.json";
@@ -32,13 +49,11 @@ const KINDS = ["native", "lua", "js", "dotnet"] as const;
 type Kind = (typeof KINDS)[number];
 const DEST_ROOTS = ["plugins", "scripts", "dotnet", "data", "mods"];
 
+// ---- the old way: shvi-plugin.json in a repository that commits its build output
 export interface PluginFile {
-  // A path in the repository, or with "asset" in that zip ("" or omitted: all of it; the asset itself when it isn't
-  // a zip). Ending in "/": a folder, copied with everything in it to "to" (which then ends in "/" too).
-  from?: string;
-  to: string; // relative to the shvi folder (PS5: relative to /data/shvi, uploaded by FTP)
+  from: string; // a path in the repository; ending in "/": a folder, copied with everything in it
+  to: string; // relative to the shvi folder (PS5: relative to /data/shvi); a folder ends in "/" too
   platform?: "pc" | "ps5";
-  asset?: string; // a file of the plugin's GitHub release; "{version}" is the manifest's version
 }
 export interface PluginManifest {
   schema: 1;
@@ -49,17 +64,11 @@ export interface PluginManifest {
   author?: string;
   kind: Kind;
   platforms: ("pc" | "ps5")[];
-  // shvi: the lowest engine version, as ">=X.Y.Z". natives: "full" when the plugin calls natives the default
-  // native table leaves unbound (PC; shvi plugin add offers to install the full table).
   requires?: { shvi?: string; natives?: "default" | "full" };
-  // Where "asset" files come from when the source isn't a GitHub URL: a GitHub owner/name.
-  release?: { repo?: string };
   files: PluginFile[];
 }
 
 const SEMVER = /^\d+\.\d+\.\d+([-+][0-9A-Za-z.-]+)?$/;
-const isDir = (p: string) => p === "" || p.endsWith("/");
-export const assetName = (m: Pick<PluginManifest, "version">, f: PluginFile) => f.asset!.replaceAll("{version}", m.version);
 
 export function validatePlugin(j: unknown, where = PLUGIN_MANIFEST): PluginManifest {
   const o = j as Partial<PluginManifest>;
@@ -79,22 +88,18 @@ export function validatePlugin(j: unknown, where = PLUGIN_MANIFEST): PluginManif
     if (o.requires!.shvi !== undefined && !(typeof o.requires!.shvi === "string" && /^>=\s*\d+\.\d+\.\d+/.test(o.requires!.shvi))) bad('"requires.shvi" must be ">=X.Y.Z"');
     if (o.requires!.natives !== undefined && o.requires!.natives !== "default" && o.requires!.natives !== "full") bad('"requires.natives" must be "default" or "full"');
   }
-  if (o.release !== undefined && (typeof o.release !== "object" || !o.release || (o.release.repo !== undefined && !/^[\w.-]+\/[\w.-]+$/.test(o.release.repo)))) bad('"release.repo" must be a GitHub owner/name');
   if (!Array.isArray(o.files) || !o.files.length) bad('"files" must list what to install');
   for (const f of o.files!) {
-    if (!f || typeof f.to !== "string" || (f.from !== undefined && typeof f.from !== "string")) bad('each file needs "to", and "from" or "asset"');
-    if (f.asset !== undefined && (typeof f.asset !== "string" || !f.asset || /[\\/]/.test(f.asset))) bad(`"asset" must be a file name of the release: ${f.asset}`);
-    if (f.asset === undefined && !f.from) bad(`${f.to}: "from" is required without "asset"`);
-    for (const p of [f.from ?? "", f.to]) if (isAbsolute(p) || normalize(p || ".").split(/[\\/]/).includes("..")) bad(`unsafe path "${p}" (no absolute paths or "..")`);
+    if (!f || typeof f.from !== "string" || typeof f.to !== "string" || !f.from) bad('each file needs "from" and "to"');
+    for (const p of [f.from, f.to]) if (isAbsolute(p) || normalize(p).split(/[\\/]/).includes("..")) bad(`unsafe path "${p}" (no absolute paths or "..")`);
     if (!DEST_ROOTS.includes(normalize(f.to).split(/[\\/]/)[0])) bad(`"to" must start with ${DEST_ROOTS.join(", ")}: ${f.to}`);
-    if (isDir(f.from ?? "x") && f.from !== undefined && !f.to.endsWith("/")) bad(`${f.from} is a folder: "to" must end in "/" too`);
+    if (f.from.endsWith("/") && !f.to.endsWith("/")) bad(`${f.from} is a folder: "to" must end in "/" too`);
     if (f.platform !== undefined && f.platform !== "pc" && f.platform !== "ps5") bad(`file platform must be pc or ps5: ${f.platform}`);
-    if (f.platform && !o.platforms!.includes(f.platform)) bad(`${f.from ?? f.asset}: platform ${f.platform} is not in "platforms"`);
+    if (f.platform && !o.platforms!.includes(f.platform)) bad(`${f.from}: platform ${f.platform} is not in "platforms"`);
   }
   return o as PluginManifest;
 }
 
-// ---- where plugins come from
 const isUrl = (s: string) => /^(https?:|git@|ssh:|git:|file:)/.test(s) || s.endsWith(".git");
 const cacheDir = () => join(process.env.SHVI_HOME || SHVI_HOME, "plugin-src");
 
@@ -117,7 +122,7 @@ export async function fetchSource(source: string, ref?: string): Promise<Fetched
   rmSync(dir, { recursive: true, force: true });
   mkdirSync(dirname(dir), { recursive: true });
   log.step(`cloning ${source}${ref ? ` (${ref})` : ""}`);
-  await run("git", ["clone", "--depth", "1", ...(ref ? ["--branch", ref] : []), source, dir], { quiet: true });
+  await run("git", ["clone", "--depth", "1", ...(ref ? ["--branch", ref] : []), "--", source, dir], { quiet: true });
   const head = await run("git", ["-C", dir, "rev-parse", "HEAD"], { quiet: true });
   return { dir, commit: head.out.trim(), source };
 }
@@ -133,16 +138,42 @@ export function readPluginManifest(dir: string): PluginManifest {
   }
 }
 
+function walk(dir: string, base = dir, out: string[] = []): string[] {
+  for (const e of readdirSync(dir, { withFileTypes: true })) {
+    const p = join(dir, e.name);
+    if (e.isSymbolicLink()) continue; // never follow a link out of the repository
+    if (e.isDirectory()) walk(p, base, out);
+    else if (e.isFile()) out.push(relative(base, p).replace(/\\/g, "/"));
+  }
+  return out;
+}
+
+// The files one platform gets from a repository: destination (relative to the shvi folder) -> bytes.
+export function collectFiles(m: PluginManifest, dir: string, platform: "pc" | "ps5"): Map<string, Uint8Array> {
+  const out = new Map<string, Uint8Array>();
+  for (const file of m.files) {
+    if ((file.platform ?? "pc") !== platform) continue;
+    const from = join(dir, file.from);
+    if (!resolve(from).startsWith(resolve(dir))) throw new CliError(`${m.id}: ${file.from} is outside the repository`);
+    if (!existsSync(from)) throw new CliError(`${m.id}: ${file.from} is not in the repository (a plugin repository must commit its build output, or publish a .shvi package)`);
+    if (statSync(from).isDirectory()) {
+      if (!file.to.endsWith("/")) throw new CliError(`${m.id}: ${file.from} is a folder: "to" must end in "/"`);
+      for (const rel of walk(from)) out.set(normalize(file.to + rel).replace(/\\/g, "/"), new Uint8Array(readFileSync(join(from, rel))));
+    } else out.set(normalize(file.to).replace(/\\/g, "/"), new Uint8Array(readFileSync(from)));
+  }
+  return out;
+}
+
 // ---- what is installed (<shvi>/plugins.json)
 export interface Installed {
   id: string;
   name: string;
   version: string;
   kind: Kind;
-  source: string;
-  ref?: string;
-  commit: string;
-  release?: string; // the release tag its "asset" files came from
+  source: string; // owner/repo, a git URL, a folder or a .shvi file
+  ref?: string; // the tag or branch asked for (--ref)
+  commit: string; // git commit, or the release tag of a package
+  package?: { sha256: string; asset?: string; release?: string }; // installed from a .shvi package
   files: string[]; // relative to the shvi folder
   installedAt: string;
 }
@@ -160,87 +191,91 @@ const writeInstalled = (shvi: string, list: Installed[]) => {
   writeFileSync(dbPath(shvi), JSON.stringify(list, null, 2) + "\n");
 };
 
-// ---- which files a platform gets: destination (relative to the shvi folder) -> bytes
-export type Assets = Map<string, Uint8Array>; // release asset name -> bytes
-
-function walk(dir: string, base = dir, out: string[] = []): string[] {
-  for (const e of readdirSync(dir, { withFileTypes: true })) {
-    const p = join(dir, e.name);
-    if (e.isDirectory()) walk(p, base, out);
-    else out.push(relative(base, p).replace(/\\/g, "/"));
+// Writes a plugin's files into the shvi folder, all or nothing: each goes to a temporary name first, and only when
+// every one is written are they renamed into place. A file that exists and isn't this plugin's (an engine file,
+// another plugin's, the user's own) is refused unless force.
+function writeFiles(shvi: string, id: string, files: Map<string, Uint8Array>, force: boolean): void {
+  const root = resolve(shvi);
+  const installed = readInstalled(shvi);
+  const mine = new Set((installed.find((p) => p.id === id)?.files ?? []).map((f) => f.toLowerCase()));
+  const owner = new Map<string, string>();
+  for (const p of installed) if (p.id !== id) for (const f of p.files) owner.set(f.toLowerCase(), p.id);
+  const clashes: string[] = [];
+  for (const rel of files.keys()) {
+    const dest = resolve(root, rel);
+    if (!dest.startsWith(root + sep)) throw new CliError(`${rel}: outside the shvi folder`);
+    const other = owner.get(rel.toLowerCase());
+    if (other) clashes.push(`${rel} (${other}'s)`);
+    else if (existsSync(dest) && !mine.has(rel.toLowerCase())) clashes.push(rel);
   }
-  return out;
-}
-
-export function collectFiles(m: PluginManifest, dir: string, platform: "pc" | "ps5", assets: Assets = new Map()): Map<string, Uint8Array> {
-  const out = new Map<string, Uint8Array>();
-  const put = (to: string, data: Uint8Array) => {
-    const rel = normalize(to).replace(/\\/g, "/");
-    if (rel.split("/").includes("..") || isAbsolute(rel)) throw new CliError(`${m.id}: unsafe path in the release: ${to}`);
-    out.set(rel, data);
-  };
-  for (const file of m.files) {
-    if ((file.platform ?? "pc") !== platform) continue;
-    if (file.asset !== undefined) {
-      const name = assetName(m, file);
-      const data = assets.get(name);
-      if (!data) throw new CliError(`${m.id}: the release asset ${name} was not downloaded`);
-      if (!/\.zip$/i.test(name)) {
-        put(file.to.endsWith("/") ? file.to + name : file.to, data);
-        continue;
-      }
-      const from = (file.from ?? "").replace(/^\.?\//, "");
-      if (!isDir(from) && !file.to.endsWith("/")) {
-        const e = readZip(data).find((x) => x.name === from);
-        if (!e) throw new CliError(`${m.id}: ${from} is not in ${name}`);
-        put(file.to, e.data);
-        continue;
-      }
-      if (!file.to.endsWith("/")) throw new CliError(`${m.id}: ${name} is unpacked to a folder: "to" must end in "/"`);
-      let n = 0;
-      for (const e of readZip(data)) {
-        if (e.name.endsWith("/") || !e.name.startsWith(from)) continue;
-        put(file.to + e.name.slice(from.length), e.data);
-        n++;
-      }
-      if (!n) throw new CliError(`${m.id}: nothing under "${from}" in ${name}`);
-      continue;
+  if (clashes.length && !force)
+    throw new CliError(`${id} would overwrite files it didn't install:\n  ${clashes.slice(0, 10).join("\n  ")}${clashes.length > 10 ? `\n  ... ${clashes.length - 10} more` : ""}\n  (--force overwrites them)`);
+  const temps: string[] = [];
+  try {
+    for (const [rel, data] of files) {
+      const dest = resolve(root, rel);
+      if (existsSync(dest) && statSync(dest).isDirectory()) throw new CliError(`${rel} is a folder on disk`);
+      mkdirSync(dirname(dest), { recursive: true });
+      const tmp = `${dest}.shvi-new`;
+      writeFileSync(tmp, data);
+      temps.push(tmp);
     }
-    const from = join(dir, file.from!);
-    if (!existsSync(from)) throw new CliError(`${m.id}: ${file.from} is not in the repository (a plugin repository must commit its build output, or use a release)`);
-    if (statSync(from).isDirectory()) {
-      if (!file.to.endsWith("/")) throw new CliError(`${m.id}: ${file.from} is a folder: "to" must end in "/"`);
-      for (const rel of walk(from)) put(file.to + rel, new Uint8Array(readFileSync(join(from, rel))));
-    } else put(file.to, new Uint8Array(readFileSync(from)));
+    for (const tmp of temps) renameSync(tmp, tmp.slice(0, -".shvi-new".length));
+  } catch (e) {
+    for (const tmp of temps) rmSync(tmp, { force: true });
+    throw e;
   }
-  return out;
 }
 
-// Copies the manifest's PC files into the shvi folder and records them. PS5 files are not touched here.
-export function installFiles(shvi: string, dir: string, m: PluginManifest, f: Fetched, ref?: string, assets?: Assets, release?: string): Installed {
-  const files = collectFiles(m, dir, "pc", assets);
-  if (!files.size) throw new CliError(`${m.id} has no PC files`);
-  for (const [rel, data] of files) {
-    const to = join(shvi, rel);
-    mkdirSync(dirname(to), { recursive: true });
-    writeFileSync(to, data);
-  }
-  const rec: Installed = { id: m.id, name: m.name, version: m.version, kind: m.kind, source: f.source, ...(ref ? { ref } : {}), commit: f.commit, ...(release ? { release } : {}), files: [...files.keys()].sort(), installedAt: new Date().toISOString() };
-  writeInstalled(shvi, [...readInstalled(shvi).filter((x) => x.id !== m.id), rec]);
+function record(shvi: string, rec: Installed): Installed {
+  const old = readInstalled(shvi).find((x) => x.id === rec.id);
+  if (old) deleteFiles(shvi, old.files.filter((f) => !rec.files.includes(f))); // what the new version no longer has
+  writeInstalled(shvi, [...readInstalled(shvi).filter((x) => x.id !== rec.id), rec]);
   return rec;
+}
+
+// Copies the manifest's PC files from a repository into the shvi folder and records them. PS5 files are not touched here.
+export function installFiles(shvi: string, dir: string, m: PluginManifest, f: Fetched, ref?: string, force = true): Installed {
+  const files = collectFiles(m, dir, "pc");
+  if (!files.size) throw new CliError(`${m.id} has no PC files`);
+  writeFiles(shvi, m.id, files, force);
+  return record(shvi, { id: m.id, name: m.name, version: m.version, kind: m.kind, source: f.source, ...(ref ? { ref } : {}), commit: f.commit, files: [...files.keys()].sort(), installedAt: new Date().toISOString() });
+}
+
+// Installs a checked package's PC files into the shvi folder and records them.
+export function installPackage(shvi: string, p: ShviPackage, source: string, opts: { ref?: string; release?: string; asset?: string; force?: boolean } = {}): Installed {
+  const m = p.manifest;
+  if (!m.platforms.includes("pc")) throw new CliError(`${m.name} is a PS5 package: shvi plugin add ... --platform ps5 --host <console ip>`);
+  const files = platformFiles(p, "pc");
+  writeFiles(shvi, m.id, files, !!opts.force);
+  return record(shvi, {
+    id: m.id,
+    name: m.name,
+    version: m.version,
+    kind: m.kind,
+    source,
+    ...(opts.ref ? { ref: opts.ref } : {}),
+    commit: opts.release ?? "file",
+    package: { sha256: p.sha256, ...(opts.asset ? { asset: opts.asset } : {}), ...(opts.release ? { release: opts.release } : {}) },
+    files: [...files.keys()].sort(),
+    installedAt: new Date().toISOString(),
+  });
 }
 
 // Deletes a plugin's files, then the folders they leave empty (never the shvi folder's own top folders, and never a
 // folder that still holds something else: settings the plugin wrote, the user's own files).
 function deleteFiles(shvi: string, files: string[]): void {
+  const root = resolve(shvi);
   const dirs = new Set<string>();
   for (const rel of files) {
-    rmSync(join(shvi, rel), { force: true });
+    const p = resolve(root, rel);
+    if (!p.startsWith(root + sep)) continue; // a damaged plugins.json can't point outside
+    rmSync(p, { force: true });
     for (let d = dirname(rel); d !== "." && d.includes("/"); d = dirname(d)) dirs.add(d);
   }
   for (const d of [...dirs].sort((a, b) => b.length - a.length)) {
     try {
-      rmdirSync(join(shvi, d));
+      rmdirSync(join(root, d));
     } catch {
       // not empty: kept
     }
@@ -260,45 +295,6 @@ export function removeFiles(shvi: string, id: string): Installed {
 export const fileSummary = (files: string[]) =>
   files.length > 6 ? `${files.length} files (${files.filter((x) => !x.slice(x.indexOf("/") + 1).includes("/")).join(", ")} ...)` : files.join(", ");
 
-// ---- release assets
-// The GitHub repository of a source: the manifest's "release.repo", else the source URL's owner/name.
-export function githubRepo(source: string, m: PluginManifest): string | null {
-  if (m.release?.repo) return m.release.repo;
-  const r = /github\.com[/:]([\w.-]+)\/([\w.-]+?)(\.git)?\/?$/.exec(source);
-  return r ? `${r[1]}/${r[2]}` : null;
-}
-const releasesBase = (repo: string) => process.env.SHVI_PLUGIN_RELEASES_URL || `https://github.com/${repo}/releases/download`;
-
-// The newest release's tag (GitHub API; SHVI_PLUGIN_RELEASES_API points it at a mirror or a test server).
-export async function latestReleaseTag(repo: string): Promise<string> {
-  const api = process.env.SHVI_PLUGIN_RELEASES_API || "https://api.github.com";
-  const res = await fetch(`${api}/repos/${repo}/releases/latest`, { headers: { accept: "application/vnd.github+json", "user-agent": "shvi-cli" } });
-  if (!res.ok) throw new CliError(`${repo} has no release to install from (HTTP ${res.status}); pass --ref <tag>`);
-  const j = (await res.json()) as { tag_name?: string };
-  if (!j.tag_name) throw new CliError(`${repo}: the latest release has no tag`);
-  return j.tag_name;
-}
-
-export const usesAssets = (m: PluginManifest, platform: "pc" | "ps5") => m.files.some((f) => f.asset !== undefined && (f.platform ?? "pc") === platform);
-
-// The assets a platform needs: from the release <tag> (checked against its SHA256SUMS.txt), or for a local folder from
-// the folder itself or its dist/ (a plugin's own build, before it is released).
-export async function fetchAssets(m: PluginManifest, f: Fetched, platform: "pc" | "ps5", tag?: string): Promise<Assets> {
-  const out: Assets = new Map();
-  const names = [...new Set(m.files.filter((x) => x.asset !== undefined && (x.platform ?? "pc") === platform).map((x) => assetName(m, x)))];
-  for (const name of names) {
-    const local = [join(f.dir, "dist", name), join(f.dir, name)].find((p) => !isUrl(f.source) && existsSync(p));
-    if (local) {
-      out.set(name, new Uint8Array(readFileSync(local)));
-      continue;
-    }
-    const repo = githubRepo(f.source, m);
-    if (!repo || !tag) throw new CliError(`${m.id}: ${name} is a release asset, and ${f.source} is not a GitHub repository with a release (build it into dist/, or set "release.repo")`);
-    out.set(name, await fetchReleaseAsset(releasesBase(repo), tag, name, `${m.id} ${m.version}: is ${name} in the ${tag} release?`));
-  }
-  return out;
-}
-
 // ---- requirements
 const parseVer = (v: string) => (/(\d+)\.(\d+)\.(\d+)/.exec(v) ?? []).slice(1, 4).map(Number);
 export function versionAtLeast(have: string, want: string): boolean {
@@ -308,8 +304,10 @@ export function versionAtLeast(have: string, want: string): boolean {
   return true;
 }
 
+type Requires = { name: string; requires?: { shvi?: string; natives?: "default" | "full" } };
+
 // The plugin needs a newer engine than the one installed: say so (and stop, unless --force).
-export function checkEngine(m: PluginManifest, engineVersion: string | undefined, force: boolean): void {
+export function checkEngine(m: Requires, engineVersion: string | undefined, force: boolean): void {
   const want = m.requires?.shvi?.replace(/^>=\s*/, "");
   if (!want || !engineVersion || versionAtLeast(engineVersion, want)) return;
   const msg = `${m.name} needs ScriptHook VI ${want} or newer, and this install is ${engineVersion} (shvi update)`;
@@ -318,13 +316,19 @@ export function checkEngine(m: PluginManifest, engineVersion: string | undefined
 }
 
 // "requires.natives": "full" -> the full native table, which the engine installs only when asked (PC).
-async function ensureFullTable(a: Args, shvi: string, m: PluginManifest): Promise<void> {
+async function ensureFullTable(a: Args, shvi: string, m: Requires): Promise<void> {
   if (m.requires?.natives !== "full" || nativeTableIsFull(shvi)) return;
   log.info(`${m.name} calls natives the default native table leaves unbound: it needs the full one (shvi features enable full_table).`);
   if (!a.flag("yes") && !(await confirm("Install the full native table?", true))) return void log.warn(`without it most of ${m.name} does nothing`);
   const version = readReceipt(shvi)?.version ?? SDK_VERSION;
   installFullTable(shvi, await findFullTable({ from: a.opt("from"), version }));
   log.ok("full native table installed");
+}
+
+// The PC layer of this install, if the package limits them.
+function checkLayer(m: PackageManifest, layer: LayerId | undefined): void {
+  if (!m.layers?.length || !layer || m.layers.includes(layer)) return;
+  throw new CliError(`${m.name} is for ${m.layers.join(", ")}, and this install is ${layer}`);
 }
 
 // ---- sources (index repositories)
@@ -350,13 +354,14 @@ export interface IndexEntry {
   ref?: string;
   index: string;
 }
+
 // Plugins shvi knows without a source: `shvi plugin add kerosene`.
 export const BUILTIN_INDEX: IndexEntry[] = [
   {
     id: "kerosene",
     name: "Kerosene",
     description: "story-mode menu: player, weapons, vehicles, world, teleports (PC and PS5)",
-    repo: "https://github.com/modpapi/Kerosene-shvi",
+    repo: "modpapi/Kerosene-shvi",
     index: "built-in",
   },
 ];
@@ -376,56 +381,122 @@ export async function readIndexes(): Promise<IndexEntry[]> {
   return out;
 }
 
-// ---- commands
-async function addOne(a: Args, shvi: string, source: string, ref?: string): Promise<void> {
-  let repo = source;
+// ---- resolving what the user named
+export type Resolved =
+  | { kind: "package"; pkg: ShviPackage; source: string; release?: string; asset?: string }
+  | { kind: "git"; fetched: Fetched; manifest: PluginManifest; source: string };
+
+// A .shvi file, a GitHub repository whose release has a .shvi package, else a repository or folder with
+// shvi-plugin.json. Packages are read and fully checked here, before anything is shown or installed.
+export async function resolvePlugin(a: Args, what: string, ref?: string): Promise<Resolved> {
+  let source = what;
   let r = ref;
-  if (!isUrl(source) && !existsSync(source)) {
-    const hits = (await readIndexes()).filter((e) => e.id === source);
-    if (!hits.length) throw new CliError(`"${source}" is not a folder, a git URL or a plugin in your sources (shvi plugin search)`);
+  if (!isUrl(what) && !existsSync(what) && !parseRepo(what)) {
+    const hits = (await readIndexes()).filter((e) => e.id === what);
+    if (!hits.length) throw new CliError(`"${what}" is not a .shvi file, a GitHub repository (owner/name), a git URL, a folder or a plugin in your sources (shvi plugin search)`);
     const hit = hits[hits.length - 1]; // a source's entry wins over a built-in one
-    repo = hit.repo;
+    source = hit.repo;
     r = r ?? hit.ref;
   }
-  const platform = (a.opt("platform") ?? "pc") as "pc" | "ps5";
-  if (platform !== "pc" && platform !== "ps5") throw new CliError("--platform is pc or ps5");
-  let f = await fetchSource(repo, r);
-  let m = readPluginManifest(f.dir);
-  // Files from a release: install the newest release (or the --ref tag), with the manifest of that tag.
-  let tag: string | undefined;
-  if (usesAssets(m, platform) && isUrl(repo)) {
-    const gh = githubRepo(repo, m);
-    if (!gh) throw new CliError(`${m.id}: its files come from a release, and ${repo} is not on GitHub`);
-    tag = r ?? (await latestReleaseTag(gh));
-    if (!r) {
-      f = await fetchSource(repo, tag);
-      m = readPluginManifest(f.dir);
-    }
+  if (source.toLowerCase().endsWith(PACKAGE_EXT) && existsSync(source) && statSync(source).isFile()) {
+    if (statSync(source).size > LIMITS.packageBytes) throw new CliError(`${source} is larger than a package may be`);
+    return { kind: "package", pkg: readPackage(new Uint8Array(readFileSync(source))), source: resolve(source) };
   }
-  log.info(`${c.bold(m.name)} ${m.version}  ${c.dim(`${m.kind}, ${m.platforms.join("+")}`)}${m.description ? `\n  ${m.description}` : ""}${m.author ? c.dim(`\n  by ${m.author}`) : ""}
-  from ${repo}${tag ?? r ? ` @ ${tag ?? r}` : ""} ${c.dim(f.commit.slice(0, 10))}
-  installs: ${m.files.filter((x) => (x.platform ?? "pc") === platform).map((x) => x.to).join(", ") || c.dim("nothing for " + platform)}${m.requires?.natives === "full" && platform === "pc" ? `\n  needs: the full native table` : ""}
-  ${c.yellow("!")} a plugin runs code inside the game: install only what you trust`);
+  const repo = parseRepo(source);
+  if (repo && !(existsSync(source) && !source.startsWith("http"))) {
+    const rel = await getRelease(repo, r).catch((e) => {
+      if (r || !(e instanceof CliError)) throw e;
+      return null; // no release: maybe a repository that commits its files
+    });
+    if (rel && packageAssets(rel).length) {
+      const { bytes, asset } = await downloadPackage(rel, a.opt("asset"));
+      return { kind: "package", pkg: readPackage(bytes), source: repo, release: rel.tag, asset: asset.name };
+    }
+    source = `https://github.com/${repo}.git`;
+  }
+  const fetched = await fetchSource(source, r);
+  return { kind: "git", fetched, manifest: readPluginManifest(fetched.dir), source };
+}
+
+function describe(res: Resolved, platform: PackagePlatform): string {
+  if (res.kind === "package") {
+    const m = res.pkg.manifest;
+    const files = [...platformFiles(res.pkg, platform).keys()];
+    return `${c.bold(m.name)} ${m.version}  ${c.dim(`${m.kind}, ${packageMode(m)}`)}${m.description ? `\n  ${m.description}` : ""}${m.author ? c.dim(`\n  by ${m.author}`) : ""}${m.license ? c.dim(`  (${m.license})`) : ""}
+  from ${res.source}${res.release ? ` @ ${res.release}` : ""}  ${c.dim(`${res.asset ?? basename(res.source)}, sha256 ${res.pkg.sha256.slice(0, 16)}...`)}
+  installs on ${platform === "pc" ? "this PC" : "the PS5 (/data/shvi)"}: ${files.length ? fileSummary(files) : c.dim("nothing for " + platform)}${m.requires?.shvi ? `\n  needs: ScriptHook VI ${m.requires.shvi}` : ""}${m.requires?.natives === "full" && platform === "pc" ? `\n  needs: the full native table` : ""}`;
+  }
+  const m = res.manifest;
+  return `${c.bold(m.name)} ${m.version}  ${c.dim(`${m.kind}, ${m.platforms.join("+")}`)}${m.description ? `\n  ${m.description}` : ""}${m.author ? c.dim(`\n  by ${m.author}`) : ""}
+  from ${res.source} ${c.dim(res.fetched.commit.slice(0, 10))}
+  installs: ${m.files.filter((x) => (x.platform ?? "pc") === platform).map((x) => x.to).join(", ") || c.dim("nothing for " + platform)}`;
+}
+
+async function uploadPs5(a: Args, files: Map<string, Uint8Array>): Promise<void> {
+  const host = a.opt("host");
+  if (!host) throw new CliError("--platform ps5 needs --host <console ip> (files are uploaded to /data/shvi)");
+  const port = Number(a.opt("ftp-port") ?? 2121);
+  for (const [rel, data] of files) {
+    if (checkPath("ps5", rel)) throw new CliError(`${rel}: not a PS5 path`);
+    const remote = `/data/shvi/${rel}`;
+    await ftpUpload(host, port, data, dirname(remote), basename(remote));
+  }
+  log.ok(`uploaded ${files.size} file(s) to /data/shvi: ${fileSummary([...files.keys()])}`);
+  const elf = [...files.keys()].find((x) => /^mods\/[^/]+\.elf$/i.test(x));
+  if (elf) log.info(c.dim(`  ScriptHookVI.elf maps one image from /data/shvi/mods: keep only ${elf.slice(5)} there to run it`));
+}
+
+// ---- commands
+async function addOne(a: Args, what: string, ref?: string): Promise<void> {
+  const platform = (a.opt("platform") ?? "pc") as PackagePlatform;
+  if (platform !== "pc" && platform !== "ps5") throw new CliError("--platform is pc or ps5");
+  const res = await resolvePlugin(a, what, ref);
+  const platforms = res.kind === "package" ? res.pkg.manifest.platforms : res.manifest.platforms;
+  if (!platforms.includes(platform)) {
+    const mode = res.kind === "package" ? packageMode(res.pkg.manifest) : platforms.join(" + ");
+    throw new CliError(`${res.kind === "package" ? res.pkg.manifest.name : res.manifest.name} is for ${mode}${platform === "pc" ? ": add --platform ps5 --host <console ip>" : ""}`);
+  }
+  log.info(`${describe(res, platform)}\n  ${c.yellow("!")} a plugin runs code inside the game: install only what you trust`);
   if (!a.flag("yes") && !(await confirm("Install it?", false))) return void log.warn("cancelled");
   if (platform === "ps5") {
-    const host = a.opt("host");
-    if (!host) throw new CliError("--platform ps5 needs --host <console ip> (files are uploaded to /data/shvi)");
-    if (!m.platforms.includes("ps5")) throw new CliError(`${m.id} has no PS5 build`);
-    const files = collectFiles(m, f.dir, "ps5", await fetchAssets(m, f, "ps5", tag));
-    const port = Number(a.opt("ftp-port") ?? 2121);
-    for (const [rel, data] of files) {
-      const remote = `/data/shvi/${rel}`;
-      await ftpUpload(host, port, data, dirname(remote), remote.slice(dirname(remote).length + 1));
-    }
-    log.ok(`uploaded ${files.size} file(s) to /data/shvi: ${[...files.keys()].filter((x) => /\.elf$/i.test(x)).join(", ") || [...files.keys()][0]}`);
-    const elf = [...files.keys()].find((x) => /^mods\/[^/]+\.elf$/i.test(x));
-    if (elf) log.info(c.dim(`  ScriptHookVI.elf maps one image from /data/shvi/mods: keep only ${elf.slice(5)} there to run it`));
-    return;
+    return uploadPs5(a, res.kind === "package" ? platformFiles(res.pkg, "ps5") : collectFiles(res.manifest, res.fetched.dir, "ps5"));
   }
-  checkEngine(m, readReceipt(shvi)?.version, a.flag("force"));
-  const rec = installFiles(shvi, f.dir, m, f, r, await fetchAssets(m, f, "pc", tag), tag);
+  const t = await pickInstall(a);
+  if (t.layer === "ps5") throw new CliError("that install is the PS5: use --platform ps5 --host <console ip>");
+  const engine = readReceipt(t.shvi)?.version;
+  if (res.kind === "package") {
+    checkLayer(res.pkg.manifest, t.layer);
+    checkEngine(res.pkg.manifest, engine, a.flag("force"));
+    const rec = installPackage(t.shvi, res.pkg, res.source, { ref, release: res.release, asset: res.asset, force: a.flag("force") });
+    log.ok(`installed ${rec.name} ${rec.version}: ${fileSummary(rec.files)}`);
+    return ensureFullTable(a, t.shvi, res.pkg.manifest);
+  }
+  checkEngine(res.manifest, engine, a.flag("force"));
+  const rec = installFiles(t.shvi, res.fetched.dir, res.manifest, res.fetched, ref, a.flag("force"));
   log.ok(`installed ${rec.name} ${rec.version}: ${fileSummary(rec.files)}`);
-  await ensureFullTable(a, shvi, m);
+  await ensureFullTable(a, t.shvi, res.manifest);
+}
+
+// shvi plugin pack <folder>: <folder>/shvi-package.json (the manifest without "files") and the files in
+// <folder>/pc/ and <folder>/ps5/ -> <id>-<version>.shvi.
+export function packFolder(dir: string): { bytes: Uint8Array; manifest: PackageManifest } {
+  const mp = join(dir, PACKAGE_MANIFEST);
+  if (!existsSync(mp)) throw new CliError(`no ${PACKAGE_MANIFEST} in ${dir}`);
+  let meta: Record<string, unknown>;
+  try {
+    meta = JSON.parse(readFileSync(mp, "utf8"));
+  } catch (e) {
+    throw new CliError(`${mp}: ${(e as Error).message}`);
+  }
+  delete meta.files;
+  const files = new Map<string, Uint8Array>();
+  for (const p of (Array.isArray(meta.platforms) ? meta.platforms : []) as string[]) {
+    const pdir = join(dir, p);
+    if (!existsSync(pdir)) throw new CliError(`"platforms" lists ${p}, and ${pdir} doesn't exist`);
+    for (const rel of walk(pdir)) files.set(`${p}/${rel}`, new Uint8Array(readFileSync(join(pdir, rel))));
+  }
+  const bytes = buildPackage(meta as Omit<PackageManifest, "files">, files);
+  return { bytes, manifest: readPackage(bytes).manifest };
 }
 
 export async function cmdPlugin(a: Args): Promise<void> {
@@ -452,22 +523,33 @@ export async function cmdPlugin(a: Args): Promise<void> {
     return;
   }
   if (sub === "info") {
-    if (!rest[0]) throw new CliError("shvi plugin info <git url | folder>");
-    const f = await fetchSource(rest[0], a.opt("ref"));
-    const m = readPluginManifest(f.dir);
-    log.info(JSON.stringify(m, null, 2));
+    if (!rest[0]) throw new CliError("shvi plugin info <owner/repo | file.shvi | git url | folder | id>");
+    const res = await resolvePlugin(a, rest[0], a.opt("ref"));
+    if (res.kind === "package") {
+      const m = res.pkg.manifest;
+      log.info(`${describe(res, m.platforms.includes("pc") ? "pc" : "ps5")}`);
+      if (m.platforms.length > 1) log.info(`  on the PS5: ${fileSummary([...platformFiles(res.pkg, "ps5").keys()])}`);
+    } else log.info(JSON.stringify(res.manifest, null, 2));
     return;
+  }
+  if (sub === "pack") {
+    if (!rest[0]) throw new CliError("shvi plugin pack <folder with shvi-package.json, pc/ and ps5/> [--out <file.shvi>]");
+    const { bytes, manifest } = packFolder(rest[0]);
+    const out = a.opt("out") ?? `${manifest.id}-${manifest.version}${PACKAGE_EXT}`;
+    writeFileSync(out, bytes);
+    log.ok(`${out}: ${manifest.name} ${manifest.version}, ${packageMode(manifest)}, ${manifest.files.length} files, sha256 ${createHash("sha256").update(bytes).digest("hex")}`);
+    return;
+  }
+  if (sub === "add" || sub === "install") {
+    if (!rest[0]) throw new CliError("shvi plugin add <owner/repo | file.shvi | git url | folder | id> [--ref tag]");
+    return addOne(a, rest[0], a.opt("ref"));
   }
   const t = await pickInstall(a);
   if (sub === "list" || sub === "ls") {
     const l = readInstalled(t.shvi);
     if (!l.length) return void log.info("no plugins added with shvi plugin add");
-    for (const p of l) log.info(`  ${c.bold(p.id.padEnd(22))} ${p.version.padEnd(10)} ${c.dim(`${p.kind}  ${p.source}${p.ref ? " @ " + p.ref : ""}`)}`);
+    for (const p of l) log.info(`  ${c.bold(p.id.padEnd(22))} ${p.version.padEnd(14)} ${c.dim(`${p.kind}  ${p.source}${p.package?.release ? " @ " + p.package.release : p.ref ? " @ " + p.ref : ""}`)}`);
     return;
-  }
-  if (sub === "add" || sub === "install") {
-    if (!rest[0]) throw new CliError("shvi plugin add <git url | folder | id> [--ref tag]");
-    return addOne(a, t.shvi, rest[0], a.opt("ref"));
   }
   if (sub === "remove" || sub === "rm" || sub === "uninstall") {
     if (!rest[0]) throw new CliError("shvi plugin remove <id>");
@@ -479,32 +561,40 @@ export async function cmdPlugin(a: Args): Promise<void> {
     const l = readInstalled(t.shvi).filter((p) => !rest[0] || p.id === rest[0]);
     if (!l.length) return void log.info("nothing to update");
     for (const p of l) {
-      let tag = p.ref;
-      if (p.release && !p.ref && isUrl(p.source)) {
-        const gh = githubRepo(p.source, readPluginManifest((await fetchSource(p.source)).dir));
-        tag = gh ? await latestReleaseTag(gh) : undefined;
-        if (tag === p.release) {
-          log.info(`  ${p.id}: up to date (${tag})`);
+      if (p.package && !p.package.release) {
+        log.info(`  ${p.id}: installed from a file (shvi plugin add <newer .shvi file>)`);
+        continue;
+      }
+      if (p.package) {
+        const rel = await getRelease(p.source, p.ref);
+        if (rel.tag === p.package.release) {
+          log.info(`  ${p.id}: up to date (${rel.tag})`);
           continue;
         }
+        const { bytes, asset } = await downloadPackage(rel, p.package.asset && packageAssets(rel).some((x) => x.name === p.package!.asset) ? p.package.asset : undefined);
+        const pkg = readPackage(bytes);
+        if (pkg.manifest.id !== p.id) throw new CliError(`${p.source} ${rel.tag} is now "${pkg.manifest.id}", not "${p.id}": not updated`);
+        checkLayer(pkg.manifest, t.layer);
+        checkEngine(pkg.manifest, readReceipt(t.shvi)?.version, a.flag("force"));
+        installPackage(t.shvi, pkg, p.source, { ref: p.ref, release: rel.tag, asset: asset.name, force: a.flag("force") });
+        log.ok(`${p.id}: ${p.version} -> ${pkg.manifest.version}`);
+        await ensureFullTable(a, t.shvi, pkg.manifest);
+        continue;
       }
-      const f = await fetchSource(p.source, tag);
-      if (!p.release && f.commit === p.commit && f.commit !== "local") {
+      const f = await fetchSource(p.source, p.ref);
+      if (f.commit === p.commit && f.commit !== "local") {
         log.info(`  ${p.id}: up to date`);
         continue;
       }
       const m = readPluginManifest(f.dir);
-      const assets = await fetchAssets(m, f, "pc", p.release ? tag : p.ref);
       checkEngine(m, readReceipt(t.shvi)?.version, a.flag("force"));
-      const files = collectFiles(m, f.dir, "pc", assets);
-      deleteFiles(t.shvi, p.files.filter((x) => !files.has(x)));
-      installFiles(t.shvi, f.dir, m, f, p.ref, assets, p.release ? tag : undefined);
+      installFiles(t.shvi, f.dir, m, f, p.ref, true);
       log.ok(`${p.id}: ${p.version} -> ${m.version}`);
       await ensureFullTable(a, t.shvi, m);
     }
     return;
   }
-  throw new CliError(`unknown subcommand "${sub}" (add | list | update | remove | info | search | source)`);
+  throw new CliError(`unknown subcommand "${sub}" (add | list | update | remove | info | pack | search | source)`);
 }
 
 // For the home menu: pick an installed plugin.
