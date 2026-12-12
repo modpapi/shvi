@@ -8,7 +8,7 @@ import { FEATURES, findFeature, installFullTable, isOn, nativeTableIsFull, resto
 import { LAYERS, resolveTarget } from "../src/layers";
 import { type Manifest, validateManifest } from "../src/project";
 import { render } from "../src/templates";
-import { BUILTIN_INDEX, PLUGIN_MANIFEST, checkEngine, fetchSource, installFiles, installPackage, readInstalled, readPluginManifest, removeFiles, validatePlugin, versionAtLeast } from "../src/cmd_plugin";
+import { PLUGIN_MANIFEST, checkEngine, fetchSource, installFiles, installPackage, readInstalled, readPluginManifest, removeFiles, validatePlugin, versionAtLeast } from "../src/cmd_plugin";
 import { downloadPackage, getRelease, parseRepo } from "../src/github_release";
 import { buildPackage, checkPath, packageMode, platformFiles, readPackage, validatePackageManifest } from "../src/shvi_package";
 import { ScriptedKeys, checklist, clip, input, menu, parseKeys } from "../src/tui";
@@ -315,7 +315,7 @@ describe("plugins from repositories", () => {
 
 });
 
-// .shvi packages: Kerosene's shape (a plugin and its data folder, for the PC layers and the PS5).
+// .shvi packages: a plugin and its data folder, for the PC layers and the PS5.
 describe(".shvi packages", () => {
   const meta = {
     format: "shvi-package",
@@ -361,7 +361,7 @@ describe(".shvi packages", () => {
       ["pc", "mods/x.elf"], ["ps5", "plugins/x.asi"], ["ps5", "mods/../x"], ["pc", "plugins/x\u0000.asi"], ["pc", "x.asi"],
     ] as const)
       expect(checkPath(platform, path)).not.toBeNull();
-    for (const [platform, path] of [["pc", "plugins/Kerosene.asi"], ["pc", "plugins/Kerosene/themes/dark.ini"], ["pc", "scripts/hello.lua"], ["pc", "scripts/a.js"], ["ps5", "mods/Kerosene.elf"]] as const)
+    for (const [platform, path] of [["pc", "plugins/BigMenu.asi"], ["pc", "plugins/BigMenu/themes/dark.ini"], ["pc", "scripts/hello.lua"], ["pc", "scripts/a.js"], ["ps5", "mods/BigMenu.elf"]] as const)
       expect(checkPath(platform, path)).toBeNull();
   });
 
@@ -492,16 +492,15 @@ describe(".shvi packages", () => {
     void sums;
   });
 
-  test("repository names, engine version, built-in index", () => {
-    expect(parseRepo("modpapi/Kerosene-shvi")).toBe("modpapi/Kerosene-shvi");
-    expect(parseRepo("https://github.com/modpapi/Kerosene-shvi.git")).toBe("modpapi/Kerosene-shvi");
+  test("repository names and engine version", () => {
+    expect(parseRepo("someone/big-menu")).toBe("someone/big-menu");
+    expect(parseRepo("https://github.com/someone/big-menu.git")).toBe("someone/big-menu");
     expect(parseRepo("github:a/b")).toBe("a/b");
     for (const bad of ["a/../b", "a/b/c", "http://github.com/a/b", "https://evil.com/a/b", "a b/c", "-/.."]) expect(parseRepo(bad)).toBeNull();
     expect(versionAtLeast("0.10.0", "0.4.1")).toBe(true);
     expect(versionAtLeast("0.3.9", "0.4.0")).toBe(false);
     expect(() => checkEngine(goodManifest(), "0.3.0", false)).toThrow(/needs ScriptHook VI 0.4.0/);
     expect(() => checkEngine(goodManifest(), "0.3.0", true)).not.toThrow();
-    expect(BUILTIN_INDEX.find((e) => e.id === "kerosene")?.repo).toBe("modpapi/Kerosene-shvi");
   });
 
   test("shvi plugin pack, then add from the file with the full native table", async () => {

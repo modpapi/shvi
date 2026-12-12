@@ -11,8 +11,6 @@ shvi plugin add ./my_plugin-1.2.0.shvi                    # a file you have
 shvi plugin info owner/repo                               # what it is and what it installs, without installing
 ```
 
-`shvi plugin add kerosene` installs Kerosene (github.com/modpapi/Kerosene-shvi) this way.
-
 ## Layout
 
 A package is a zip archive. Store and deflate are allowed; zip64 and encryption are not.

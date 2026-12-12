@@ -47,11 +47,3 @@ A source is a git repository with a `shvi-index.json`:
 
 `shvi plugin source add <url>` registers it; `shvi plugin search` lists its plugins and `shvi plugin add my_trainer` installs
 one. Anyone can publish a list; a plugin runs code inside the game, so add only sources you trust.
-
-shvi also knows a few plugins without a source: `kerosene` (github.com/modpapi/Kerosene-shvi). A source that lists the
-same id wins.
-
-```sh
-shvi plugin add kerosene                                   # PC: shvi\plugins\Kerosene.asi + shvi\plugins\Kerosene\
-shvi plugin add kerosene --platform ps5 --host 192.168.1.20  # PS5: /data/shvi/mods/Kerosene.elf + /data/shvi/mods/Kerosene/
-```
