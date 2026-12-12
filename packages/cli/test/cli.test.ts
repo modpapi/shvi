@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { gzipSync } from "node:zlib";
-import { COMPONENTS, classify, installEngine, loadPackage, plan, readReceipt, uninstallEngine } from "../src/engine";
+import { COMPONENTS, classify, engineDll, installEngine, loadPackage, plan, readReceipt, requireEngine, uninstallEngine } from "../src/engine";
 import { FEATURES, findFeature, installFullTable, isOn, nativeTableIsFull, restoreDefaultTable, setFeature } from "../src/features";
 import { LAYERS, resolveTarget } from "../src/layers";
 import { type Manifest, validateManifest } from "../src/project";
@@ -512,6 +512,7 @@ describe(".shvi packages", () => {
     expect(r.out).toContain("PC (every PC layer) and PS5");
     const shviDir = join(tmp, "fshvi", "shvi");
     put(shviDir, "natives/1794606036.json", '{"default":true}');
+    put(join(tmp, "fshvi"), "ScriptHookVI.dll", "core"); // --shvi with no receipt: the mods layer, DLL at its root
     r = await shvi_(tmp, "plugin", "info", join(tmp, "big.shvi"));
     expect(r.code).toBe(0);
     expect(r.out).toContain("on the PS5: mods/BigMenu.elf");
@@ -954,5 +955,124 @@ describe("PS5 from modpapi/scripthook-vi-ps5", () => {
     } finally {
       srv.stop();
     }
+  }, 30000);
+});
+
+describe("a plugin needs the engine", () => {
+  const lua = (id: string, platform: "pc" | "ps5" = "pc") => {
+    const repo = join(tmp, `plugin-${id}`);
+    const files = platform === "pc" ? [{ from: "x.lua", to: "scripts/x.lua" }] : [{ from: "x.elf", to: "mods/x.elf", platform: "ps5" }];
+    put(repo, PLUGIN_MANIFEST, JSON.stringify({ schema: 1, id, name: id, version: "0.0.1", kind: platform === "pc" ? "lua" : "native", platforms: [platform], files }));
+    put(repo, platform === "pc" ? "x.lua" : "x.elf", "x");
+    return repo;
+  };
+
+  test("where each layer keeps ScriptHookVI.dll", () => {
+    const t = (layer: "larp" | "mods" | "game" | "pc") => ({ layer, root: join(tmp, "r"), shvi: join(tmp, "r", "shvi") });
+    expect(engineDll(t("mods"))).toBe(join(tmp, "r", "ScriptHookVI.dll"));
+    for (const l of ["larp", "game", "pc"] as const) expect(engineDll(t(l))).toBe(join(tmp, "r", "shvi", "ScriptHookVI.dll"));
+    const bare = { layer: "larp" as const, root: join(tmp, "nolarp"), shvi: join(tmp, "nolarp", "shvi") };
+    expect(() => requireEngine(bare, false)).toThrow(/not installed.*shvi install --layer larp --path/);
+    expect(() => requireEngine(bare, true)).not.toThrow();
+  });
+
+  test("--shvi at an empty folder fails, --force adds it anyway", async () => {
+    const repo = lua("needs_engine");
+    const shviDir = join(tmp, "empty-mods", "shvi");
+    mkdirSync(shviDir, { recursive: true });
+    let r = await shvi(tmp, "plugin", "add", repo, "--shvi", shviDir, "--yes");
+    expect(r.code).not.toBe(0);
+    expect(r.out).toContain("ScriptHook VI is not installed");
+    expect(r.out).toContain(join(tmp, "empty-mods", "ScriptHookVI.dll"));
+    expect(r.out).toContain("shvi install --layer mods --path");
+    expect(existsSync(join(shviDir, "scripts", "x.lua"))).toBe(false);
+    r = await shvi(tmp, "plugin", "add", repo, "--shvi", shviDir, "--force", "--yes");
+    expect(r.code).toBe(0);
+    expect(existsSync(join(shviDir, "scripts", "x.lua"))).toBe(true);
+  });
+
+  test("the DLL without a receipt: added, with a warning that the version is unknown", async () => {
+    const repo = lua("no_receipt");
+    const mods = join(tmp, "dll-only-mods");
+    put(mods, "ScriptHookVI.dll", "core");
+    const r = await shvi(tmp, "plugin", "add", repo, "--shvi", join(mods, "shvi"), "--yes");
+    expect(r.code).toBe(0);
+    expect(r.out).toContain("engine version is unknown");
+  });
+
+  test("--layer + --path: a game folder without the engine fails, an installed one passes", async () => {
+    const repo = lua("layer_path");
+    const larp = join(tmp, "larp-no-engine");
+    put(larp, "bin/larp.exe", "exe");
+    let r = await shvi(tmp, "plugin", "add", repo, "--layer", "larp", "--path", larp, "--yes");
+    expect(r.code).not.toBe(0);
+    expect(r.out).toContain(join(larp, "bin", "shvi", "ScriptHookVI.dll"));
+    const mods = join(tmp, "installed-mods");
+    mkdirSync(mods, { recursive: true });
+    await shvi(tmp, "install", "--layer", "mods", "--path", mods, "--from", fixturePrefix(), "--yes");
+    r = await shvi(tmp, "plugin", "add", repo, "--layer", "mods", "--path", mods, "--yes");
+    expect(r.code).toBe(0);
+    expect(r.out).not.toContain("unknown");
+    // remove still works once the engine is gone
+    rmSync(join(mods, "ScriptHookVI.dll"));
+    r = await shvi(tmp, "plugin", "remove", "layer_path", "--shvi", join(mods, "shvi"), "--yes");
+    expect(r.code).toBe(0);
+  }, 30000);
+
+  // A fake console FTP server: CWD answers 250 when /data/shvi "exists", else 550; STOR is recorded.
+  async function ps5Add(hasShvi: boolean, ...extra: string[]) {
+    const stored: string[] = [];
+    let ctl: { write(s: string): number } | null = null;
+    const dataServer = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {}, open() {}, close() { ctl?.write("226 done\r\n"); } } });
+    const ftp = Bun.listen({
+      hostname: "127.0.0.1",
+      port: 0,
+      socket: {
+        open(sock) { ctl = sock; sock.write("220 fake\r\n"); },
+        data(sock, d) {
+          for (const line of Buffer.from(d).toString().split(/\r?\n/).filter(Boolean)) {
+            const [cmd, ...rest] = line.split(" ");
+            if (cmd === "USER") sock.write("331 pw\r\n");
+            else if (cmd === "PASS") sock.write("230 in\r\n");
+            else if (cmd === "CWD") sock.write(hasShvi && rest.join(" ") === "/data/shvi" ? "250 ok\r\n" : "550 no such directory\r\n");
+            else if (cmd === "TYPE") sock.write("200 ok\r\n");
+            else if (cmd === "MKD") sock.write("257 made\r\n");
+            else if (cmd === "PASV") sock.write(`227 Entering Passive Mode (127,0,0,1,${dataServer.port >> 8},${dataServer.port & 255})\r\n`);
+            else if (cmd === "STOR") { stored.push(rest.join(" ")); sock.write("150 go\r\n"); }
+            else if (cmd === "QUIT") sock.write("221 bye\r\n");
+          }
+        },
+        close() {},
+      },
+    });
+    try {
+      const r = await shvi(tmp, "plugin", "add", lua("ps5_plugin", "ps5"), "--platform", "ps5", "--host", "127.0.0.1", "--ftp-port", String(ftp.port), "--yes", ...extra);
+      return { ...r, stored };
+    } finally {
+      dataServer.stop(true);
+      ftp.stop(true);
+    }
+  }
+
+  test("PS5: no /data/shvi on the console fails before uploading", async () => {
+    const r = await ps5Add(false);
+    expect(r.code).not.toBe(0);
+    expect(r.out).toContain("no /data/shvi");
+    expect(r.out).toContain("shvi install --layer ps5 --host 127.0.0.1");
+    expect(r.stored).toEqual([]);
+  }, 30000);
+
+  test("PS5: with /data/shvi the plugin is uploaded, with the loader reminder", async () => {
+    const r = await ps5Add(true);
+    expect(r.code).toBe(0);
+    expect(r.stored).toEqual(["/data/shvi/mods/x.elf"]);
+    expect(r.out).toContain("ScriptHookVI.elf is sent to the loader");
+    expect(r.out).toContain("keep only x.elf there");
+  }, 30000);
+
+  test("PS5: --force uploads without /data/shvi", async () => {
+    const r = await ps5Add(false, "--force");
+    expect(r.code).toBe(0);
+    expect(r.stored).toEqual(["/data/shvi/mods/x.elf"]);
   }, 30000);
 });

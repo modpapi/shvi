@@ -135,6 +135,25 @@ export function readReceipt(shvi: string): Receipt | null {
   }
 }
 
+// Where a layer keeps ScriptHookVI.dll: the mods layer loads every DLL in its folder, so the mods package puts it
+// at the root (<mods>\ScriptHookVI.dll); the runner and game packages put it in shvi\.
+export const engineDll = (t: Target) => (t.layer === "mods" ? join(t.root, "ScriptHookVI.dll") : join(t.shvi, "ScriptHookVI.dll"));
+
+// Before a plugin goes into a target: the engine must be there (unless force). Returns the engine version, if
+// the receipt says it.
+export function requireEngine(t: Target, force: boolean): string | undefined {
+  const dll = engineDll(t);
+  if (!existsSync(dll)) {
+    const msg = `ScriptHook VI is not installed here (no ${dll}): install the engine first with shvi install --layer ${t.layer} --path "${t.root}"`;
+    if (!force) throw new CliError(msg + "; --force adds the plugin anyway");
+    log.warn(msg);
+    return readReceipt(t.shvi)?.version;
+  }
+  const version = readReceipt(t.shvi)?.version;
+  if (!version) log.warn(`no install receipt in ${t.shvi}: the engine version is unknown, so the plugin's required version is not checked`);
+  return version;
+}
+
 export interface InstallOptions {
   target: Target;
   pkg: Package;

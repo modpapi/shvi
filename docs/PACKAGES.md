@@ -87,6 +87,13 @@ The package and everything in it are untrusted. Before it shows or installs anyt
   - PC packages can't carry files Windows would run on its own (`.exe`, `.bat`, `.cmd`, `.ps1`, `.vbs`, `.lnk`,
     `.msi`, `.reg` ...).
 - **On disk.**
+  - The engine must be installed first. On PC that means `ScriptHookVI.dll` where the layer keeps it: the mods
+    folder itself for the mods layer, `shvi\` for larp, game and pc. On the PS5, `/data/shvi` must exist on the
+    console (checked over FTP), which `shvi install --layer ps5` creates. Otherwise `shvi plugin add` stops and
+    tells you the `shvi install` command to run. `--force` skips this check. Without an install receipt the engine
+    version is unknown, so `requires.shvi` can't be checked: shvi warns and goes on.
+  - PS5 files are only uploaded: they run once `ScriptHookVI.elf` has been sent to the ELF loader
+    (`shvi deploy ps5` or `shvi install --layer ps5`), and only one image in `/data/shvi/mods` runs at a time.
   - A file that already exists and wasn't installed by this plugin is not overwritten: not an engine file, not another
     plugin's, not your own. `--force` overrides this.
   - Files are written to temporary names and renamed into place only when every one is written, so a failed install
