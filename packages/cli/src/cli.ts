@@ -23,7 +23,8 @@ ${c.bold("Install the mod loader")}            (no arguments in a terminal opens
   uninstall               remove what shvi installed (your plugins and scripts stay)
   status                  engines shvi installed on this PC
   features [list|enable|disable|toggle <name>]   console, hot_reload, script_reload, overlay, crash_report, full_table
-  plugin  add|list|update|remove|search|source    plugins and scripts from git repositories (shvi-plugin.json)
+  plugin  add|list|update|remove|search|source    plugins and scripts from git repositories and their releases
+                          (shvi-plugin.json); shvi plugin add kerosene
 
 ${c.bold("Create")}
   new [name] [dir]        guided: technology, platforms, template, CI workflow

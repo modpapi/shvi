@@ -59,12 +59,17 @@ export const ps5Releases = () => process.env.SHVI_PS5_RELEASES_URL || `https://g
 
 // Downloads <base>/v<version>/<asset> and checks it against the release's SHA256SUMS.txt when that lists it.
 export async function fetchRelease(base: string, version: string, asset: string, hint: string): Promise<Uint8Array> {
-  const url = `${base}/v${version}/${asset}`;
+  return fetchReleaseAsset(base, `v${version}`, asset, hint);
+}
+
+// The same for any release tag (<base>/<tag>/<asset>): plugin releases (shvi plugin add).
+export async function fetchReleaseAsset(base: string, tag: string, asset: string, hint: string): Promise<Uint8Array> {
+  const url = `${base}/${tag}/${asset}`;
   log.step(`downloading ${url}`);
   const res = await fetch(url);
   if (!res.ok) throw new CliError(`download failed: HTTP ${res.status} for ${url}\n  (${hint})`);
   const bytes = new Uint8Array(await res.arrayBuffer());
-  const sums = await fetch(`${base}/v${version}/SHA256SUMS.txt`).then((r) => (r.ok ? r.text() : "")).catch(() => "");
+  const sums = await fetch(`${base}/${tag}/SHA256SUMS.txt`).then((r) => (r.ok ? r.text() : "")).catch(() => "");
   const line = sums.split(/\r?\n/).find((l) => l.trim().split(/\s+/).pop()?.replace(/^\*/, "") === asset);
   if (line) {
     const want = line.trim().split(/\s+/)[0].toLowerCase();
