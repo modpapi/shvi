@@ -8,7 +8,7 @@ import { FEATURES, findFeature, installFullTable, isOn, nativeTableIsFull, resto
 import { LAYERS, resolveTarget } from "../src/layers";
 import { type Manifest, validateManifest } from "../src/project";
 import { render } from "../src/templates";
-import { PLUGIN_MANIFEST, fetchSource, installFiles, readInstalled, readPluginManifest, removeFiles, validatePlugin } from "../src/cmd_plugin";
+import { BUILTIN_INDEX, PLUGIN_MANIFEST, checkEngine, collectFiles, fetchAssets, fetchSource, installFiles, readInstalled, readPluginManifest, removeFiles, validatePlugin, versionAtLeast } from "../src/cmd_plugin";
 import { ScriptedKeys, checklist, clip, input, menu, parseKeys } from "../src/tui";
 import { PS5_VERSION } from "../src/version";
 import { makeZip, readZip } from "../src/zip";
@@ -310,7 +310,120 @@ describe("plugins from repositories", () => {
     const f = await fetchSource(repo);
     expect(() => installFiles(join(tmp, "p2"), f.dir, readPluginManifest(f.dir), f)).toThrow(/is not in the repository/);
   });
+
+  // Kerosene's shape: the plugin and its data folder in one zip per platform, attached to the plugin's GitHub release.
+  const released = {
+    schema: 1,
+    id: "big_menu",
+    name: "Big Menu",
+    version: "0.3.0-alpha",
+    kind: "native",
+    platforms: ["pc", "ps5"],
+    requires: { shvi: ">=0.4.0", natives: "full" },
+    files: [
+      { asset: "big_menu-{version}-pc.zip", from: "plugins/", to: "plugins/", platform: "pc" },
+      { asset: "big_menu-{version}-ps5.zip", from: "mods/", to: "mods/", platform: "ps5" },
+    ],
+  };
+  const pcZip = () => makeZip([
+    { name: "plugins/BigMenu.asi", data: enc("asi") },
+    { name: "plugins/BigMenu/peds.txt", data: enc("peds") },
+    { name: "plugins/BigMenu/themes/dark.ini", data: enc("dark") },
+    { name: "README.txt", data: enc("not installed") },
+  ]);
+  const ps5Zip = () => makeZip([{ name: "mods/BigMenu.elf", data: enc("elf") }, { name: "mods/BigMenu/peds.txt", data: enc("peds") }]);
+
+  test("validation of release assets, folders and requirements", () => {
+    expect(validatePlugin(released).id).toBe("big_menu");
+    expect(() => validatePlugin({ ...released, files: [{ to: "plugins/x.asi" }] })).toThrow(/"from" is required/);
+    expect(() => validatePlugin({ ...released, files: [{ asset: "../x.zip", to: "plugins/" }] })).toThrow(/file name of the release/);
+    expect(() => validatePlugin({ ...released, files: [{ from: "data/", to: "plugins/x" }] })).toThrow(/must end in "\/"/);
+    expect(() => validatePlugin({ ...released, requires: { natives: "most" } })).toThrow(/requires.natives/);
+    expect(() => validatePlugin({ ...released, requires: { shvi: "0.4" } })).toThrow(/requires.shvi/);
+    expect(() => validatePlugin({ ...released, release: { repo: "not a repo" } })).toThrow(/release.repo/);
+  });
+
+  test("files from a release zip, a folder in the repository, and clean removal", async () => {
+    const repo = join(tmp, "released-repo");
+    put(repo, PLUGIN_MANIFEST, JSON.stringify({ ...released, files: [...released.files, { from: "extra/", to: "plugins/BigMenu/extra/" }] }));
+    put(repo, "extra/a.txt", "a");
+    put(repo, "extra/sub/b.txt", "b");
+    mkdirSync(join(repo, "dist"), { recursive: true });
+    writeFileSync(join(repo, "dist", "big_menu-0.3.0-alpha-pc.zip"), pcZip()); // a local build, before it is released
+    writeFileSync(join(repo, "dist", "big_menu-0.3.0-alpha-ps5.zip"), ps5Zip());
+    const f = await fetchSource(repo);
+    const m = readPluginManifest(f.dir);
+    const pc = collectFiles(m, f.dir, "pc", await fetchAssets(m, f, "pc"));
+    expect([...pc.keys()].sort()).toEqual([
+      "plugins/BigMenu.asi", "plugins/BigMenu/extra/a.txt", "plugins/BigMenu/extra/sub/b.txt", "plugins/BigMenu/peds.txt", "plugins/BigMenu/themes/dark.ini",
+    ]);
+    expect([...collectFiles(m, f.dir, "ps5", await fetchAssets(m, f, "ps5")).keys()].sort()).toEqual(["mods/BigMenu.elf", "mods/BigMenu/peds.txt"]);
+
+    const shvi = join(tmp, "rshvi", "shvi");
+    mkdirSync(join(shvi, "plugins"), { recursive: true });
+    const rec = installFiles(shvi, f.dir, m, f, undefined, await fetchAssets(m, f, "pc"));
+    expect(rec.files).toHaveLength(5);
+    expect(readFileSync(join(shvi, "plugins", "BigMenu", "themes", "dark.ini"), "utf8")).toBe("dark");
+    put(shvi, "plugins/BigMenu/settings.ini", "mine"); // written by the plugin: kept
+    removeFiles(shvi, "big_menu");
+    expect(existsSync(join(shvi, "plugins", "BigMenu.asi"))).toBe(false);
+    expect(existsSync(join(shvi, "plugins", "BigMenu", "themes"))).toBe(false);
+    expect(readFileSync(join(shvi, "plugins", "BigMenu", "settings.ini"), "utf8")).toBe("mine");
+    expect(existsSync(join(shvi, "plugins"))).toBe(true);
+  });
+
+  test("assets downloaded from the release and checked against SHA256SUMS.txt", async () => {
+    const zip = pcZip();
+    const sha = new Bun.CryptoHasher("sha256").update(zip).digest("hex");
+    let sums = `${sha}  big_menu-0.3.0-alpha-pc.zip\n`;
+    const server = Bun.serve({
+      port: 0,
+      fetch(req) {
+        const p = new URL(req.url).pathname;
+        if (p === "/v0.3.0-alpha/big_menu-0.3.0-alpha-pc.zip") return new Response(zip);
+        if (p === "/v0.3.0-alpha/SHA256SUMS.txt") return new Response(sums);
+        return new Response("no", { status: 404 });
+      },
+    });
+    process.env.SHVI_PLUGIN_RELEASES_URL = `http://127.0.0.1:${server.port}`;
+    try {
+      const m = validatePlugin(released);
+      const f = { dir: join(tmp, "nowhere"), commit: "abc", source: "https://github.com/someone/big-menu.git" };
+      const assets = await fetchAssets(m, f, "pc", "v0.3.0-alpha");
+      expect(collectFiles(m, f.dir, "pc", assets).get("plugins/BigMenu.asi")).toEqual(enc("asi"));
+      sums = `${"0".repeat(64)}  big_menu-0.3.0-alpha-pc.zip\n`;
+      await expect(fetchAssets(m, f, "pc", "v0.3.0-alpha")).rejects.toThrow(/SHA-256 does not match/);
+      await expect(fetchAssets(m, { ...f, source: "https://example.com/x.git" }, "pc", "v1")).rejects.toThrow(/not a GitHub repository/);
+    } finally {
+      delete process.env.SHVI_PLUGIN_RELEASES_URL;
+      server.stop(true);
+    }
+  });
+
+  test("engine version and the built-in index", () => {
+    expect(versionAtLeast("0.4.0", "0.4.0")).toBe(true);
+    expect(versionAtLeast("0.10.0", "0.4.1")).toBe(true);
+    expect(versionAtLeast("0.3.9", "0.4.0")).toBe(false);
+    const m = validatePlugin(released);
+    expect(() => checkEngine(m, "0.3.0", false)).toThrow(/needs ScriptHook VI 0.4.0/);
+    expect(() => checkEngine(m, "0.3.0", true)).not.toThrow();
+    expect(() => checkEngine(m, undefined, false)).not.toThrow();
+    expect(BUILTIN_INDEX.find((e) => e.id === "kerosene")?.repo).toBe("https://github.com/modpapi/Kerosene-shvi");
+  });
+
+  test("shvi plugin add installs the full native table a plugin needs", async () => {
+    const repo = join(tmp, "released-repo");
+    const shvi = join(tmp, "fshvi", "shvi");
+    put(shvi, "natives/1794606036.json", '{"default":true}');
+    const r = await shvi_(tmp, "plugin", "add", repo, "--shvi", shvi, "--from", fixturePrefix(), "--yes");
+    expect(r.code).toBe(0);
+    expect(r.out).toContain("full native table installed");
+    expect(readFileSync(join(shvi, "natives", "1794606036.json"), "utf8")).toBe('{"full":true}');
+    expect(nativeTableIsFull(shvi)).toBe(true);
+    expect(existsSync(join(shvi, "plugins", "BigMenu.asi"))).toBe(true);
+  }, 30000);
 });
+const shvi_ = (cwd: string, ...args: string[]) => shvi(cwd, ...args);
 
 // The real CLI as a process, with answers on the command line (no terminal).
 async function shvi(cwd: string, ...args: string[]) {
