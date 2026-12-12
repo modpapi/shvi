@@ -7,6 +7,9 @@
 //   shvi plugin source add <git url of an index> | list | remove <url>  custom plugin lists
 //   shvi plugin search [text]
 //
+// add and update stop when the engine is not installed in the target (requireEngine: ScriptHookVI.dll where the
+// layer keeps it; on the PS5, /data/shvi over FTP). --force skips that check. remove works without the engine.
+//
 // The main way is a .shvi package (src/shvi_package.ts, docs/PACKAGES.md): one file in the repository's GitHub
 // release, whose manifest says whether it is for the PC layers, the PS5 or both, and names every file with its size and
 // SHA-256. shvi downloads it, checks all of it, shows what it installs and where, and writes only those files.
@@ -19,9 +22,9 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, r
 import { createHash } from "node:crypto";
 import { basename, dirname, isAbsolute, join, normalize, relative, resolve, sep } from "node:path";
 import type { Args } from "./args";
-import { ftpUpload } from "./cmd_deploy";
+import { ftpDirExists, ftpUpload } from "./cmd_deploy";
 import { pickInstall } from "./cmd_install";
-import { findFullTable, readReceipt } from "./engine";
+import { findFullTable, readReceipt, requireEngine } from "./engine";
 import { installFullTable, nativeTableIsFull } from "./features";
 import { downloadPackage, getRelease, packageAssets, parseRepo } from "./github_release";
 import type { LayerId } from "./layers";
@@ -425,14 +428,22 @@ async function uploadPs5(a: Args, files: Map<string, Uint8Array>): Promise<void>
   const host = a.opt("host");
   if (!host) throw new CliError("--platform ps5 needs --host <console ip> (files are uploaded to /data/shvi)");
   const port = Number(a.opt("ftp-port") ?? 2121);
+  for (const rel of files.keys()) if (checkPath("ps5", rel)) throw new CliError(`${rel}: not a PS5 path`);
+  // ScriptHookVI.elf is never stored on the console (it is sent to the loader at each game start): /data/shvi is
+  // what shvi install --layer ps5 leaves behind.
+  if (!(await ftpDirExists(host, port, "/data/shvi"))) {
+    const msg = `ScriptHook VI is not installed on ${host} (no /data/shvi): install the engine first with shvi install --layer ps5 --host ${host}`;
+    if (!a.flag("force")) throw new CliError(msg + "; --force uploads the plugin anyway");
+    log.warn(msg);
+  }
   for (const [rel, data] of files) {
-    if (checkPath("ps5", rel)) throw new CliError(`${rel}: not a PS5 path`);
     const remote = `/data/shvi/${rel}`;
     await ftpUpload(host, port, data, dirname(remote), basename(remote));
   }
   log.ok(`uploaded ${files.size} file(s) to /data/shvi: ${fileSummary([...files.keys()])}`);
   const elf = [...files.keys()].find((x) => /^mods\/[^/]+\.elf$/i.test(x));
   if (elf) log.info(c.dim(`  ScriptHookVI.elf maps one image from /data/shvi/mods: keep only ${elf.slice(5)} there to run it`));
+  log.info(c.dim(`  the plugin runs once ScriptHookVI.elf is sent to the loader (shvi deploy ps5, or shvi install --layer ps5)`));
 }
 
 // ---- commands
@@ -452,7 +463,7 @@ async function addOne(a: Args, what: string, ref?: string): Promise<void> {
   }
   const t = await pickInstall(a);
   if (t.layer === "ps5") throw new CliError("that install is the PS5: use --platform ps5 --host <console ip>");
-  const engine = readReceipt(t.shvi)?.version;
+  const engine = requireEngine(t, a.flag("force"));
   if (res.kind === "package") {
     checkLayer(res.pkg.manifest, t.layer);
     checkEngine(res.pkg.manifest, engine, a.flag("force"));
@@ -549,6 +560,7 @@ export async function cmdPlugin(a: Args): Promise<void> {
   if (sub === "update" || sub === "upgrade") {
     const l = readInstalled(t.shvi).filter((p) => !rest[0] || p.id === rest[0]);
     if (!l.length) return void log.info("nothing to update");
+    const engine = requireEngine(t, a.flag("force"));
     for (const p of l) {
       if (p.package && !p.package.release) {
         log.info(`  ${p.id}: installed from a file (shvi plugin add <newer .shvi file>)`);
@@ -564,7 +576,7 @@ export async function cmdPlugin(a: Args): Promise<void> {
         const pkg = readPackage(bytes);
         if (pkg.manifest.id !== p.id) throw new CliError(`${p.source} ${rel.tag} is now "${pkg.manifest.id}", not "${p.id}": not updated`);
         checkLayer(pkg.manifest, t.layer);
-        checkEngine(pkg.manifest, readReceipt(t.shvi)?.version, a.flag("force"));
+        checkEngine(pkg.manifest, engine, a.flag("force"));
         installPackage(t.shvi, pkg, p.source, { ref: p.ref, release: rel.tag, asset: asset.name, force: a.flag("force") });
         log.ok(`${p.id}: ${p.version} -> ${pkg.manifest.version}`);
         await ensureFullTable(a, t.shvi, pkg.manifest);
@@ -576,7 +588,7 @@ export async function cmdPlugin(a: Args): Promise<void> {
         continue;
       }
       const m = readPluginManifest(f.dir);
-      checkEngine(m, readReceipt(t.shvi)?.version, a.flag("force"));
+      checkEngine(m, engine, a.flag("force"));
       installFiles(t.shvi, f.dir, m, f, p.ref, true);
       log.ok(`${p.id}: ${p.version} -> ${m.version}`);
       await ensureFullTable(a, t.shvi, m);

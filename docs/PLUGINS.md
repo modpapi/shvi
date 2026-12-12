@@ -1,7 +1,8 @@
 # Plugin repositories
 
 The main way to publish a plugin is a [.shvi package](PACKAGES.md) attached to a GitHub release:
-`shvi plugin add owner/repo` finds it, checks it and installs it.
+`shvi plugin add owner/repo` finds it, checks it and installs it. It installs only where ScriptHook VI is already
+installed (run `shvi install` first, or pass `--force`): see [the checks](PACKAGES.md).
 
 A repository without a package can still be installed the older way: `shvi plugin add <git url>` reads a
 `shvi-plugin.json` at its root (or a local folder's) and copies files committed to the repository.

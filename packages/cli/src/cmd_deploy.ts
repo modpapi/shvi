@@ -74,8 +74,13 @@ export function sendElf(host: string, port: number, data: Uint8Array): Promise<v
   });
 }
 
-// Minimal passive-mode FTP client: USER/PASS anonymous, MKD (errors ignored), TYPE I, PASV, STOR.
-export async function ftpUpload(host: string, port: number, data: Uint8Array, dir: string, name: string): Promise<void> {
+// Minimal passive-mode FTP client: USER/PASS anonymous, then the caller's commands.
+type Ftp = {
+  cmd(s: string): void;
+  reply(): Promise<{ code: number; text: string }>;
+  expect(ok: (code: number) => boolean, what: string): Promise<{ code: number; text: string }>;
+};
+async function ftpSession<T>(host: string, port: number, body: (f: Ftp) => Promise<T>): Promise<T> {
   const ctl = await open(host, port);
   const lines = lineReader(ctl);
   const expect = async (ok: (code: number) => boolean, what: string) => {
@@ -83,7 +88,7 @@ export async function ftpUpload(host: string, port: number, data: Uint8Array, di
     if (!ok(r.code)) throw new CliError(`FTP ${what}: ${r.code} ${r.text}`);
     return r;
   };
-  const cmd = (s: string) => ctl.write(s + "\r\n");
+  const cmd = (s: string) => void ctl.write(s + "\r\n");
   try {
     await expect((n) => n === 220, "greeting");
     cmd("USER anonymous");
@@ -92,13 +97,35 @@ export async function ftpUpload(host: string, port: number, data: Uint8Array, di
       cmd("PASS shvi@");
       await expect((n) => n === 230 || n === 202, "login");
     } else if (u.code !== 230) throw new CliError(`FTP login: ${u.code} ${u.text}`);
+    const out = await body({ cmd, reply: lines.reply, expect });
+    cmd("QUIT");
+    return out;
+  } finally {
+    ctl.destroy();
+  }
+}
+
+// Does this folder exist on the console? CWD into it: 250 yes, 550 no.
+export function ftpDirExists(host: string, port: number, dir: string): Promise<boolean> {
+  return ftpSession(host, port, async (f) => {
+    f.cmd(`CWD ${dir}`);
+    const r = await f.reply();
+    if (r.code === 250 || r.code === 200) return true;
+    if (r.code === 550) return false;
+    throw new CliError(`FTP CWD ${dir}: ${r.code} ${r.text}`);
+  });
+}
+
+// MKD each level (errors ignored), TYPE I, PASV, STOR.
+export function ftpUpload(host: string, port: number, data: Uint8Array, dir: string, name: string): Promise<void> {
+  return ftpSession(host, port, async ({ cmd, reply, expect }) => {
     cmd("TYPE I");
     await expect((n) => n === 200, "TYPE I");
     let path = "";
     for (const part of dir.split("/").filter(Boolean)) {
       path += "/" + part;
       cmd(`MKD ${path}`);
-      await lines.reply(); // 257 created or 550 exists: both fine
+      await reply(); // 257 created or 550 exists: both fine
     }
     cmd("PASV");
     const p = await expect((n) => n === 227, "PASV");
@@ -113,11 +140,9 @@ export async function ftpUpload(host: string, port: number, data: Uint8Array, di
       dsock.end(data, () => res());
     });
     await expect((n) => n === 226 || n === 250, "transfer");
-    cmd("QUIT");
-  } finally {
-    ctl.destroy();
-  }
+  });
 }
+
 
 function open(host: string, port: number): Promise<Socket> {
   return new Promise((resolve, reject) => {

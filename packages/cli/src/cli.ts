@@ -24,7 +24,8 @@ ${c.bold("Install the mod loader")}            (no arguments in a terminal opens
   status                  engines shvi installed on this PC
   features [list|enable|disable|toggle <name>]   console, hot_reload, script_reload, overlay, crash_report, full_table
   plugin  add|info|list|update|remove|pack|search|source   .shvi packages from GitHub releases (owner/repo)
-                          or a .shvi file, git repositories with shvi-plugin.json
+                          or a .shvi file, git repositories with shvi-plugin.json; add and update need the engine
+                          installed first (shvi install), --force skips that check
 
 ${c.bold("Create")}
   new [name] [dir]        guided: technology, platforms, template, CI workflow
